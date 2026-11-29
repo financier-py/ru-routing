@@ -1,6 +1,6 @@
 """Hosts worth scanning from Russia, most visited first.
 
-    python tools/targets.py dist/lite > targets.txt
+    python -m tools.targets dist/lite > targets.txt
 
 Two kinds of hosts, mixed by popularity:
 - everything the variant sends through a tunnel (ru-unreachable): is it really
@@ -17,12 +17,11 @@ A domain from the lists is checked through its most visited host, so that
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from ru_routing import sources
+from ru_routing.rules import suffixes
 from ru_routing.variants import UNRANKED
 
-RUSSIAN = ("ru", "su", "xn--p1ai")
+SKIP = ("ru", "su", "xn--p1ai", "ua")  # Russian zones open anyway, .ua goes through the tunnel whole
 
 
 def main():
@@ -43,15 +42,17 @@ def main():
     picked = {}  # host -> rank
     covered = set()
     for host, rank in best.items():
-        parts = host.split(".")
-        owner = next((".".join(parts[i:]) for i in range(len(parts)) if ".".join(parts[i:]) in listed), None)
+        if host.rsplit(".", 1)[-1] in SKIP:
+            continue
+        owner = next((s for s in suffixes(host) if s in listed), None)
         if owner:
             covered.add(owner)
             picked[host] = rank
-        elif host in russian and parts[-1] not in RUSSIAN:
+        elif host in russian:
             picked[host] = russian[host]
     for domain in listed - covered:
-        picked.setdefault(domain, UNRANKED)
+        if domain.rsplit(".", 1)[-1] not in SKIP:
+            picked.setdefault(domain, UNRANKED)
 
     for line in Path("probes.txt").read_text(encoding="utf-8").splitlines():
         if line.strip() and not line.startswith("#"):

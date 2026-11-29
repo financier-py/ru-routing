@@ -6,16 +6,16 @@ are checked by sample: sites that load fully from abroad are grouped by the
 network (ASN) of their address, and a few from each network are scanned from
 home like any other target.
 
-    python tools/hostings.py pick abroad.jsonl... --skip ru-unreachable.txt > hostings.txt
+    python -m tools.hostings pick abroad.jsonl... --skip ru-unreachable.txt > hostings.txt
     python -m ru_routing scan hostings.txt -o home.jsonl --jobs 20
-    python tools/hostings.py report home.jsonl --abroad abroad-now.jsonl
+    python -m tools.hostings report home.jsonl --abroad abroad-now.jsonl
 
 To go down to single /24 subnets, start from a big list of sites instead:
 resolve it abroad, take a few names per subnet, scan those abroad to find the
 ones that give a full page, and pick from that scan with --per-subnet.
 
-    python tools/hostings.py resolve top-1m.txt > resolved.tsv
-    python tools/hostings.py spread resolved.tsv --skip ru-unreachable.txt > candidates.txt
+    python -m tools.hostings resolve top-1m.txt > resolved.tsv
+    python -m tools.hostings spread resolved.tsv --skip ru-unreachable.txt > candidates.txt
 
 Addresses are mapped to networks with the iptoasn.com table (public domain).
 """
@@ -30,17 +30,17 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ru_routing import scan, sources
+from ru_routing.rules import suffixes
 
 TABLE = "https://iptoasn.com/data/ip2asn-v4.tsv.gz"
-FULL_PAGE = 100_000
+FULL_PAGE = 100_000  # a scan reads 128 KB at most; a page this big shows a freeze at 16 KB
 SLOWED_HEADER = """# Hosting networks where pages freeze after the first 15 KB or so from a Russian
 # home connection, while abroad they load in full. A /24 is listed when most of
 # the sites sampled in it froze in every home scan. Blocking here also depends on
 # the site, so a few sites in these networks still work. Written by
-# tools/hostings.py report --subnets --slowed, don't edit by hand.
-"""  # a scan reads 128 KB at most; a page this big shows a freeze at 16 KB
+# tools/hostings.py report --slowed, don't edit by hand.
+"""
 
 
 class Networks:
@@ -116,8 +116,7 @@ def spread(args):
 
 
 def skipped(host, names):
-    parts = host.split(".")
-    return any(".".join(parts[i:]) in names for i in range(len(parts)))
+    return any(s in names for s in suffixes(host))
 
 
 def pick(args):
@@ -235,9 +234,12 @@ def main():
     p.add_argument("home", nargs="+", help="one file per home pass")
     p.add_argument("--abroad", nargs="+", required=True)
     p.add_argument("--subnets", action="store_true", help="one row per /24 instead of per network")
-    p.add_argument("--slowed", action="store_true", help="only the /24s that are slowed down, as a category file")
+    p.add_argument("--slowed", action="store_true",
+                   help="only the /24s that are slowed down, as a category file (implies --subnets)")
     p.set_defaults(func=report)
     args = parser.parse_args()
+    if getattr(args, "slowed", False):
+        args.subnets = True
     args.func(args)
 
 

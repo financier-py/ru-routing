@@ -1,6 +1,6 @@
 """How much memory the lists cost a VPN core, as close to iOS as Linux allows.
 
-    python tools/memory.py --xray ./xray --mihomo ./mihomo dist/lite dist/standard
+    python -m tools.memory --xray ./xray --mihomo ./mihomo dist/lite dist/standard
 
 Each core is started twice: with a config that uses every category of the
 variant, and with the same config minus the lists. The difference is what the
@@ -128,9 +128,11 @@ def main():
             binary = getattr(args, core)
             if not binary:
                 continue
-            runs = [run(binary, variant) for _ in range(args.runs)]
-            (peak, steady), (base_peak, base_steady) = (
-                tuple(statistics.median(r[i][j] for r in runs) for j in (0, 1)) for i in (0, 1))
+            runs = [run(binary, variant) for _ in range(args.runs)]  # [(with lists, without), ...]
+            peak = statistics.median(full[0] for full, _ in runs)
+            steady = statistics.median(full[1] for full, _ in runs)
+            base_peak = statistics.median(bare[0] for _, bare in runs)
+            base_steady = statistics.median(bare[1] for _, bare in runs)
             label = f"{Path(variant).name} / {core}"
             print(f"{label:22}{peak - base_peak:>9.1f} MiB{steady - base_steady:>11.1f} MiB{peak:>14.1f} MiB")
             if args.max_peak and peak > args.max_peak:

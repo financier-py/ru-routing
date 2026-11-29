@@ -1,6 +1,6 @@
 """Targets for a sweep: practically every site people open, in one queue.
 
-    python tools/sweep_targets.py dist/full > world.txt
+    python -m tools.sweep_targets dist/full > world.txt
     python -m ru_routing sweep add world.txt --source world
 
 Sources, in order: the service checks, sites from the Chrome UX Report for
@@ -17,9 +17,8 @@ import sys
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from ru_routing import sources
+from ru_routing.rules import suffixes
 
 LISTS = [
     ("tranco", "https://tranco-list.eu/top-1m.csv.zip", 1),
@@ -52,8 +51,7 @@ def main():
               if line.startswith(("domain:", "full:"))}
 
     def wanted(host):
-        parts = host.split(".")
-        return parts[-1] not in SKIP_ZONES and not any(".".join(parts[i:]) in listed for i in range(len(parts)))
+        return host.rsplit(".", 1)[-1] not in SKIP_ZONES and not any(s in listed for s in suffixes(host))
 
     cache = sources.Cache(sources.load_config("sources.toml"), ".cache", offline=True)
     queue = {}

@@ -4,7 +4,7 @@ import ipaddress
 import re
 from typing import NamedTuple
 
-from .rules import DOMAIN_KINDS, FormatError, Rule
+from .rules import DOMAIN_KINDS, FormatError, Rule, suffixes
 
 
 class Origin(NamedTuple):
@@ -29,8 +29,7 @@ def excluder(excluded):
         if (rule.kind, rule.value) in exact:
             return True
         if rule.kind in ("domain", "full"):
-            parts = rule.value.split(".")
-            return any(".".join(parts[i:]) in domains for i in range(len(parts)))
+            return any(s in domains for s in suffixes(rule.value))
         if rule.kind == "ip" and nets:
             net = ipaddress.ip_network(rule.value)
             return any(net.version == n.version and net.subnet_of(n) for n in nets)
@@ -68,9 +67,10 @@ def minimize(entries):
     for rule in out:
         if rule.kind not in ("domain", "full"):
             continue
-        parts = rule.value.split(".")
-        if any(".".join(parts[i:]) in domains for i in range(1, len(parts))) or (
-                rule.kind == "full" and rule.value in domains):
+        parents = suffixes(rule.value)
+        if rule.kind == "domain":
+            next(parents)
+        if any(s in domains for s in parents):
             redundant.append(rule)
     for rule in redundant:
         del out[rule]
@@ -95,7 +95,7 @@ class Resolver:
         namespace, _, name = ref.rpartition("/")
         if not namespace:
             if name not in self.local:
-                raise KeyError(f"unknown category: {name}")
+                raise FormatError(f"unknown category: {name}")
             return self.local[name]
         return self.upstream.category(namespace, name)
 

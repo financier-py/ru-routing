@@ -4,6 +4,8 @@ import ipaddress
 import re
 from pathlib import Path
 
+from .rules import suffixes
+
 
 class Lists:
     """Text lists of one variant, loaded for lookups."""
@@ -35,9 +37,7 @@ class Lists:
         try:
             address = ipaddress.ip_address(target)
         except ValueError:
-            parts = target.split(".")
-            suffixes = {".".join(parts[i:]) for i in range(len(parts))}
-            return bool(suffixes & self.domains.get(name, set())
+            return bool(set(suffixes(target)) & self.domains.get(name, set())
                         or target in self.full.get(name, ())
                         or any(k in target for k in self.keywords.get(name, ()))
                         or any(r.search(target) for r in self.regexps.get(name, ())))
@@ -54,15 +54,20 @@ def load_checks(path):
     return checks
 
 
-def check(variant, checks):
-    """Return a list of failed expectations for one built variant."""
+def check(variant, checks, known=None):
+    """Failed expectations for one built variant. `known` is every category in
+    data/: a name outside it is a typo, a known name missing from the build is a
+    category the variant leaves out."""
     lists = Lists(variant)
     failures = []
     for n, target, wants in checks:
         for want in wants:
             name = want.lstrip("!")
+            if known is not None and name not in known:
+                failures.append(f"checks.txt:{n}: no category called {name}")
+                continue
             if name not in lists.names:
-                continue  # a variant may skip a category
+                continue
             if lists.contains(name, target) != (not want.startswith("!")):
                 verb = "should not be" if want.startswith("!") else "is not"
                 failures.append(f"checks.txt:{n}: {target} {verb} in {name}")

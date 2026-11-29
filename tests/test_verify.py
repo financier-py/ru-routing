@@ -37,6 +37,11 @@ class CheckTest(unittest.TestCase):
         checks = [(1, "youtube.com", ["video", "!tg"]), (2, "example.com", ["video"]), (3, "a.com", ["missing"])]
         self.assertEqual(verify.check(self.root, checks), ["checks.txt:2: example.com is not in video"])
 
+    def test_typo_in_a_category_name(self):
+        checks = [(1, "youtube.com", ["vdieo"]), (2, "a.com", ["skipped"])]
+        self.assertEqual(verify.check(self.root, checks, known={"video", "tg", "skipped"}),
+                         ["checks.txt:1: no category called vdieo"])
+
 
 class DiffTest(unittest.TestCase):
     def test_counts(self):

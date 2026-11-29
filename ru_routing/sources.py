@@ -4,6 +4,7 @@ Every download lands in the cache. A failed or suspiciously small download
 keeps the previous copy, so one broken upstream never breaks the build.
 """
 
+import collections
 import datetime
 import gzip
 import http.client
@@ -145,7 +146,7 @@ class Cache:
 
     def source(self, name):
         if name not in self.sources:
-            raise KeyError(f"unknown source: {name}")
+            raise rules.FormatError(f"unknown source: {name}")
         return self.sources[name]
 
     def category(self, source_name, list_name):
@@ -154,12 +155,12 @@ class Cache:
         if source.format == "v2fly":
             text = self._v2fly(source).get(list_name)
             if text is None:
-                raise KeyError(f"{ref}: no such list in v2fly")
+                raise rules.FormatError(f"{ref}: no such list in v2fly")
             return rules.parse(list_name, text, ref, strict=False)
 
         spec = source.lists.get(list_name)
         if spec is None:
-            raise KeyError(f"unknown list: {ref}")
+            raise rules.FormatError(f"unknown list: {ref}")
         text = self._fetch(ref, spec["url"], spec.get("min", 1)).decode("utf-8", "replace")
         if source.format == "domains":
             lines = named_hosts(text) if spec.get("narrow") else plain_domains(text)
@@ -243,7 +244,7 @@ class Cache:
             if source.format == "v2fly":
                 jobs.append(lambda s=source: self._v2fly(s))
             elif source.format == "crux":
-                jobs.append(lambda s=source: [None for _ in self.ranks(s.name)])
+                jobs.append(lambda s=source: collections.deque(self.ranks(s.name), maxlen=0))
             else:
                 for name, spec in source.lists.items():
                     jobs.append(lambda key=f"{source.name}/{name}", spec=spec: self._fetch(key, spec["url"], spec.get("min", 1)))

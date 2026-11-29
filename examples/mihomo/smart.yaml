@@ -67,13 +67,6 @@ rule-providers:
     url: https://raw.githubusercontent.com/financier-py/ru-routing/release/full/mihomo/geosite/ru.mrs
     path: ./rules/geosite/ru.mrs
     interval: 86400
-  ru-ip:
-    type: http
-    behavior: ipcidr
-    format: mrs
-    url: https://raw.githubusercontent.com/financier-py/ru-routing/release/full/mihomo/geoip/ru.mrs
-    path: ./rules/geoip/ru.mrs
-    interval: 86400
   ru-unreachable:
     type: http
     behavior: domain

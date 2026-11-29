@@ -63,6 +63,17 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(list(picked), ["blocked"])
         self.assertEqual(len(picked["blocked"]), 4)
 
+    def test_russia_goes_first(self):
+        class Cache:
+            def source(self, name):
+                return type("Source", (), {"countries": ["ru", "de"]})
+
+            def ranks(self, countries):
+                return {"ru": [("visited.com", 500000)], "de": [("www.popular.com", 1000)]}[countries[0]]
+
+        rank = variants.popularity(variants.bulk_domains(CATEGORIES), variants.russia_first(Cache()))
+        self.assertLess(rank["visited.com"], rank["popular.com"])
+
 
 if __name__ == "__main__":
     unittest.main()

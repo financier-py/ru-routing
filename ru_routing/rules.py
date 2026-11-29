@@ -171,3 +171,15 @@ def stream(name, lines, origin):
 def load(path):
     path = Path(path)
     return parse(path.name, path.read_text(encoding="utf-8"), path.as_posix())
+
+
+def load_dir(root):
+    """Every category under data/: hand-written ones on top, scan results in scan/."""
+    paths = sorted(p for p in Path(root).rglob("*") if p.is_file() and not p.name.startswith("."))
+    return {p.name: load(p) for p in paths}
+
+
+def suffixes(host):
+    """www.example.com, example.com, com"""
+    parts = host.split(".")
+    return (".".join(parts[i:]) for i in range(len(parts)))

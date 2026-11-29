@@ -9,7 +9,10 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .rules import suffixes
+
 UNRANKED = 10**7
+ABROAD = 10**6  # added to ranks from outside Russia: CrUX buckets stop at a million
 
 
 @dataclass
@@ -28,17 +31,24 @@ def load_config(path):
 def popularity(values, ranks):
     """Best rank of any visited host under each domain.
 
-    `ranks` is an iterable of (host, rank). Each host's suffixes are checked once,
-    so the cost depends on the number of ranked hosts, not on the size of the lists."""
+    `ranks` yields (host, rank). The cost depends on the number of ranked hosts,
+    not on the size of the lists."""
     wanted = set(values)
     best = {}
     for host, rank in ranks:
-        parts = host.split(".")
-        for i in range(len(parts) - 1):
-            suffix = ".".join(parts[i:])
+        for suffix in suffixes(host):
             if suffix in wanted and rank < best.get(suffix, UNRANKED):
                 best[suffix] = rank
     return best
+
+
+def russia_first(cache):
+    """CrUX ranks with Russia ahead: a top-1000 site in Germany comes after
+    every ranked site in Russia."""
+    yield from cache.ranks(countries=["ru"])
+    others = [c for c in cache.source("crux").countries if c != "ru"]
+    for host, rank in cache.ranks(countries=others):
+        yield host, ABROAD + rank
 
 
 def bulk_domains(categories):

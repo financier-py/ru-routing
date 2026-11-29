@@ -7,10 +7,6 @@ from . import browse, direct, formats, probe, rules, scan, sources, sweep, varia
 from .resolve import Resolver, matches, minimize, split
 
 
-def load_local(data_dir):
-    return {p.name: rules.load(p) for p in sorted(Path(data_dir).iterdir()) if p.is_file()}
-
-
 def open_sources(args):
     return sources.Cache(sources.load_config(args.sources), args.cache, offline=args.offline)
 
@@ -26,9 +22,8 @@ def write(path, data):
 
 
 def write_variant(out, chosen, mihomo):
-    """Write one variant, a category at a time: .dat files are just entries one
-    after another, so nothing has to hold every category at once."""
-    for old in ("text", "mihomo"):  # a category the variant no longer has must not linger
+    # a .dat file is entries one after another, so categories go out one at a time
+    for old in ("text", "mihomo"):
         shutil.rmtree(out / old, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     counts = {}
@@ -36,8 +31,9 @@ def write_variant(out, chosen, mihomo):
         for name in sorted(chosen):
             domains, networks = split(minimize(chosen[name]))
             counts[name] = (len(domains), len(networks))
-            geosite.write(formats.geosite({name: domains}))
-            write(out / "text" / "geosite" / f"{name}.txt", formats.text(domains))
+            if domains:
+                geosite.write(formats.geosite({name: domains}))
+                write(out / "text" / "geosite" / f"{name}.txt", formats.text(domains))
             if networks:
                 geoip.write(formats.geoip({name: networks}))
                 write(out / "text" / "geoip" / f"{name}.txt", "".join(f"{r.value}\n" for r in networks))
@@ -58,7 +54,6 @@ def write_mihomo(out, name, domains, networks, binary):
 
 
 def print_counts(names, plan, counts):
-    """One row per category, one column per variant: domains, plus networks if any."""
     width = max(map(len, names)) + 2
     print("".ljust(width) + "".join(v.name.rjust(16) for v in plan))
     for name in names:
@@ -72,12 +67,12 @@ def print_counts(names, plan, counts):
 
 def build(args):
     cache = open_sources(args)
-    resolver = Resolver(load_local(args.data), cache)
+    resolver = Resolver(rules.load_dir(args.data), cache)
     resolved = {name: resolver.resolve(name) for name in resolver.local}
     plan = [v for v in variants.load_config(args.variants) if not args.only or v.name in args.only.split(",")]
     rank = {}
     if any(v.bulk != "all" for v in plan):
-        rank = variants.popularity(variants.bulk_domains(resolved), cache.ranks())
+        rank = variants.popularity(variants.bulk_domains(resolved), variants.russia_first(cache))
     mihomo = formats.find_mihomo()
     if not mihomo:
         cache.warnings.append("mihomo not found (set MIHOMO or add it to PATH): skipping .mrs")
@@ -93,7 +88,7 @@ def build(args):
 
 def fetch(args):
     cache = open_sources(args)
-    local = [r for c in load_local(args.data).values() for r, _ in c.rules]
+    local = [r for c in rules.load_dir(args.data).values() for r, _ in c.rules]
     cache.fetch_all(sorted({r.value for r in local if r.kind == "asn"}))
     for host in sorted({r.value for r in local if r.kind == "resolve"}):
         cache.addresses(host)
@@ -102,7 +97,7 @@ def fetch(args):
 
 def why(args):
     cache = open_sources(args)
-    resolver = Resolver(load_local(args.data), cache)
+    resolver = Resolver(rules.load_dir(args.data), cache)
     target = args.target.lower().rstrip(".")
     found = False
     for name in resolver.local:
@@ -117,9 +112,10 @@ def why(args):
 
 def check(args):
     checks = verify.load_checks(args.checks)
+    known = set(rules.load_dir(args.data))
     failed = 0
     for variant in sorted(p for p in Path(args.dist).iterdir() if p.is_dir()):
-        failures = verify.check(variant, checks)
+        failures = verify.check(variant, checks, known)
         failed += len(failures)
         print(f"{variant.name}: {len(checks)} checks, {len(failures)} failed")
         for failure in failures:
@@ -141,26 +137,6 @@ def run_scan(args):
         route, resolver = scan.prepare(route)
     direct.keep_awake()
     scan.run(scan.load_targets(args.targets, args.limit), args.out, args.jobs, route, resolver)
-
-
-def run_verdicts(args):
-    pages, resources, unchecked = scan.verdicts(args.home, *args.abroad)
-    found = dict(pages)
-    for host, v in resources.items():
-        if v != "works":
-            found.setdefault(host, v)
-    counts = {}
-    for v in found.values():
-        counts[v] = counts.get(v, 0) + 1
-    print(", ".join(f"{v}: {n}" for v, n in sorted(counts.items(), key=lambda x: -x[1])))
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    for kind in ("blocked", "throttled", "geoblocked", "works"):
-        (out / f"{kind}.txt").write_text("".join(f"{h}\n" for h, v in sorted(found.items()) if v == kind), encoding="utf-8")
-    if unchecked:
-        (out / "recheck.txt").write_text("".join(f"{u}\n" for u in sorted(unchecked)), encoding="utf-8")
-        print(f"{len(unchecked)} resources failed at home with nothing to compare abroad: "
-              f"scan {out / 'recheck.txt'} abroad and pass it as one more abroad file")
 
 
 def run_browse(args):
@@ -188,36 +164,24 @@ def run_browse_verdicts(args):
                                    encoding="utf-8")
 
 
-def run_sweep(args):
-    if args.action == "add":
-        db = sweep.connect(args.db)
-        lines = Path(args.file).read_text(encoding="utf-8").splitlines()
-        print(f"{sweep.add(db, lines, args.source)} targets added", file=sys.stderr)
-    elif args.action == "export":
-        for n, count in sorted(sweep.export(args.db, args.out).items()):
-            print(f"pass {n}: {count} sites")
-    elif args.action == "run":
-        route, resolver = None, None
-        if args.side == "home":
-            route, resolver = scan.prepare()
-            direct.keep_awake()
-        start, end = map(int, args.night.split("-"))
-        sweep.run(args.db, args.side, args.day_jobs, args.night_jobs, (start, end), route, resolver,
-                  args.pause_file, args.status_file)
+def sweep_add(args):
+    lines = Path(args.file).read_text(encoding="utf-8").splitlines()
+    print(f"{sweep.add(sweep.connect(args.db), lines, args.source)} targets added", file=sys.stderr)
 
 
-def readme(args):
-    """Rewrite the category table in README.md from the descriptions in data/."""
-    rows = []
-    for name, category in load_local(args.data).items():
-        first = category.description.split(". ")[0].rstrip(".")
-        rows.append(f"| `{name}` | {first} |")
-    table = "| Category | Contents |\n|---|---|\n" + "\n".join(rows) + "\n"
-    path = Path("README.md")
-    text = path.read_text(encoding="utf-8")
-    start, end = "<!-- categories -->\n", "<!-- /categories -->"
-    head, rest = text.split(start, 1)
-    path.write_text(head + start + table + end + rest.split(end, 1)[1], encoding="utf-8")
+def sweep_run(args):
+    route, resolver = None, None
+    if args.side == "home":
+        route, resolver = scan.prepare()
+        direct.keep_awake()
+    start, end = map(int, args.night.split("-"))
+    sweep.run(args.db, args.side, args.day_jobs, args.night_jobs, (start, end), route, resolver,
+              args.pause_file, args.status_file)
+
+
+def sweep_export(args):
+    for n, count in sorted(sweep.export(args.db, args.out).items()):
+        print(f"pass {n}: {count} sites")
 
 
 def main():
@@ -243,11 +207,9 @@ def main():
     p.add_argument("target")
     p.set_defaults(func=why)
 
-    p = sub.add_parser("readme", parents=[common], help="update the category table in README.md")
-    p.set_defaults(func=readme)
-
     p = sub.add_parser("check", help="run checks.txt against every built variant")
     p.add_argument("--checks", default="checks.txt")
+    p.add_argument("--data", default="data")
     p.add_argument("dist", nargs="?", default="dist")
     p.set_defaults(func=check)
 
@@ -281,30 +243,33 @@ def main():
     p.add_argument("-o", "--out", default="findings-browser")
     p.set_defaults(func=run_browse_verdicts)
 
-    p = sub.add_parser("sweep", help="check a very long list of sites, a little at a time, for weeks")
-    p.add_argument("action", choices=["add", "run", "export"])
-    p.add_argument("file", nargs="?", help="add: lines of \"priority host\"")
-    p.add_argument("--db", default="sweep.db")
-    p.add_argument("--source", help="add: where the targets came from")
-    p.add_argument("--side", choices=["home", "abroad"], default="home")
-    p.add_argument("--day-jobs", type=int, default=10)
-    p.add_argument("--night-jobs", type=int, default=30)
-    p.add_argument("--night", default="1-8", help="hours of the night by the local clock, e.g. 1-8")
-    p.add_argument("--pause-file", help="while this file exists, wait")
-    p.add_argument("--status-file", help="keep progress here as JSON")
-    p.add_argument("-o", "--out", default="sweep", help="export: a folder for pass-N.jsonl")
-    p.set_defaults(func=run_sweep)
-
-    p = sub.add_parser("verdicts", help="compare a scan from Russia with one from abroad")
-    p.add_argument("home")
-    p.add_argument("abroad", nargs="+")
-    p.add_argument("-o", "--out", default="findings")
-    p.set_defaults(func=run_verdicts)
+    p = sub.add_parser("sweep", help="check a very long list of sites over weeks, a little at a time")
+    actions = p.add_subparsers(required=True)
+    a = actions.add_parser("add", help="queue targets: lines of \"priority host\"")
+    a.add_argument("file")
+    a.add_argument("--db", default="sweep.db")
+    a.add_argument("--source", help="where the targets came from")
+    a.set_defaults(func=sweep_add)
+    a = actions.add_parser("run", help="check whatever is due, until stopped")
+    a.add_argument("--db", default="sweep.db")
+    a.add_argument("--side", choices=["home", "abroad"], default="home")
+    a.add_argument("--day-jobs", type=int, default=10)
+    a.add_argument("--night-jobs", type=int, default=30)
+    a.add_argument("--night", default="1-8", help="night hours by the local clock, e.g. 1-8 or 23-7")
+    a.add_argument("--pause-file", help="wait while this file exists")
+    a.add_argument("--status-file", help="write progress here as JSON")
+    a.set_defaults(func=sweep_run)
+    a = actions.add_parser("export", help="write each pass as a scan file, pass-N.jsonl")
+    a.add_argument("--db", default="sweep.db")
+    a.add_argument("-o", "--out", default="sweep")
+    a.set_defaults(func=sweep_export)
 
     args = parser.parse_args()
+    if getattr(args, "dns", None) and not getattr(args, "interface", None):
+        parser.error("--dns only works together with --interface")
     try:
         args.func(args)
-    except (rules.FormatError, KeyError, FileNotFoundError) as e:
+    except (rules.FormatError, FileNotFoundError) as e:
         sys.exit(f"error: {e}")
 
 
