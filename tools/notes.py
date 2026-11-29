@@ -48,8 +48,8 @@ def main():
                 old = lines(Path(args.previous) / "text" / kind / name)
                 new = lines(dist / "full" / "text" / kind / name)
                 if old != new:
-                    changed.append(f"| `{Path(name).stem}` {'ip' if kind == 'geoip' else ''} "
-                                   f"| +{len(new - old):,} | -{len(old - new):,} |")
+                    label = f"`{Path(name).stem}`" + (" ip" if kind == "geoip" else "")
+                    changed.append(f"| {label} | +{len(new - old):,} | -{len(old - new):,} |")
         print("Changes in `full` since the last release:\n")
         if changed:
             print("| Category | Added | Removed |\n|---|---:|---:|")
