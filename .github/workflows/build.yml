@@ -6,7 +6,28 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [data/**, sources.toml, variants.toml, checks.txt, ru_routing/**]
+    paths:
+      - data/**
+      - examples/**
+      - sources.toml
+      - variants.toml
+      - checks.txt
+      - probes.txt
+      - ru_routing/__main__.py
+      - ru_routing/formats.py
+      - ru_routing/resolve.py
+      - ru_routing/rules.py
+      - ru_routing/sources.py
+      - ru_routing/variants.py
+      - ru_routing/verify.py
+      - tools/build-xray.sh
+      - tools/check-examples.sh
+      - tools/memory.py
+      - tools/notes.py
+      - tools/package.sh
+      - tools/publish-branch.sh
+      - tools/targets.py
+      - .github/workflows/build.yml
 
 permissions:
   contents: write
@@ -31,9 +52,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
 
       - name: Cores
         run: |
@@ -42,8 +60,21 @@ jobs:
           curl -fsSL -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/Xray-linux-64.zip"
           unzip -q xray.zip xray -d bin && rm xray.zip
           chmod +x bin/mihomo bin/xray
-          (cd bin && ../tools/build-xray.sh "$XRAY_VERSION")
           echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      # Xray with the phone matcher takes a few minutes of Go to build, and only
+      # changes with the Xray version.
+      - uses: actions/cache@v4
+        id: xray-mobile
+        with:
+          path: bin/xray-mobile
+          key: xray-mobile-${{ env.XRAY_VERSION }}-${{ hashFiles('tools/build-xray.sh') }}
+      - uses: actions/setup-go@v5
+        if: steps.xray-mobile.outputs.cache-hit != 'true'
+        with:
+          go-version: "1.27"
+      - if: steps.xray-mobile.outputs.cache-hit != 'true'
+        run: cd bin && ../tools/build-xray.sh "$XRAY_VERSION"
 
       # A runner starts empty: without yesterday's downloads one upstream
       # that fails to answer stops the build instead of falling back.
@@ -54,7 +85,7 @@ jobs:
           restore-keys: sources-
 
       - name: Build
-        run: python -m ru_routing build | tee counts.txt
+        run: python -m ru_routing build
 
       - uses: actions/cache/save@v4
         with:
@@ -67,21 +98,25 @@ jobs:
           tools/check-examples.sh dist/full bin/xray bin/mihomo
 
       - name: Memory
-        run: python tools/memory.py --xray bin/xray-mobile --mihomo bin/mihomo --max-peak 40 dist/lite dist/standard | tee memory.txt
+        run: python -m tools.memory --xray bin/xray-mobile --mihomo bin/mihomo --max-peak 40 dist/lite dist/standard | tee memory.txt
 
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir out
+          python -m tools.targets dist/lite > out/targets.txt
+          cp LICENSE-LISTS out/
           tools/package.sh dist out
-          python tools/targets.py dist/lite > out/targets.txt
           if gh release download --pattern SHA256SUMS --output previous.sums 2>/dev/null && cmp -s previous.sums out/SHA256SUMS; then
             echo "Nothing changed since the last release."
             exit 0
           fi
+          mkdir previous
+          gh release download --pattern text-full.tar.gz --output previous.tar.gz 2>/dev/null && tar -C previous -xzf previous.tar.gz || true
+          python -m tools.notes dist --previous previous --memory memory.txt > notes.md
           tag=$(date -u +%Y%m%d)
           gh release view "$tag" >/dev/null 2>&1 && tag="$tag.$(date -u +%H%M)"
-          { echo '```'; cat counts.txt; echo; cat memory.txt; echo '```'; } > notes.md
           gh release create "$tag" out/* --title "$tag" --notes-file notes.md --latest
           tools/publish-branch.sh dist release
           gh release list --limit 1000 --json tagName --jq '.[30:][].tagName' | xargs -r -n1 gh release delete --cleanup-tag --yes

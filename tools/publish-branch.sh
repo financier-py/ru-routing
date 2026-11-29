@@ -1,14 +1,16 @@
 #!/bin/sh
-# Put a build on its own branch, one commit with no history, so every file has a
-# stable URL (raw.githubusercontent.com, jsDelivr). max stays in releases only:
-# its files are too big for a branch.
+# Put the Mihomo rule-sets on their own branch, one commit with no history, so
+# each file has a stable URL for a rule provider (raw.githubusercontent.com,
+# jsDelivr). Everything else is in the releases.
 #   tools/publish-branch.sh dist release
 set -eu
 dist=${1:?dist}; branch=${2:?branch}
 tree=$(mktemp -d)
 for variant in lite standard full; do
-  cp -r "$dist/$variant" "$tree/$variant"
+  mkdir -p "$tree/$variant"
+  cp -r "$dist/$variant/mihomo" "$tree/$variant/mihomo"
 done
+cp LICENSE-LISTS "$tree/"
 cd "$tree"
 git init -q -b "$branch"
 git add -A
