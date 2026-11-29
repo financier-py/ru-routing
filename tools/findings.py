@@ -1,18 +1,13 @@
-"""Fold home scans into data/scan/scan-broken and data/scan/scan-working.
+"""Update data/scan/scan-broken and scan-working from scan results.
 
     python -m tools.findings --home first.jsonl --home second.jsonl --abroad se.jsonl
 
-A host counts only if at least two home scans got an answer and they all
-agree: broken there and fine abroad, or working. A scan without an answer,
-say a DNS timeout, says nothing either way. Pages and the resources they load
-are both looked at.
+A host is listed only if at least two home scans have a verdict for it and they
+all agree. "unknown" (e.g. a DNS timeout) doesn't count as a verdict.
 
-What is already in the files stays, unless a new scan says otherwise. Then
-scan-broken is cleaned: names that a wider rule of ru-unreachable already
-covers (all of .ua, a blocked parent domain) and ads go. A broken domain may
-have working subdomains in scan-working; a config that wants them direct puts
-scan-working first. Without --home it only cleans. Needs a build cache
-(python -m ru_routing fetch).
+New results are merged into the existing files. scan-broken then drops hosts
+already covered by a curated rule in ru-unreachable (like all of .ua) and ads.
+Run without --home to just redo the cleanup. Needs the build cache.
 """
 
 import argparse
@@ -24,7 +19,7 @@ from ru_routing.resolve import Resolver
 BROKEN = ("blocked", "throttled", "geoblocked")
 RANK = {"blocked": 3, "throttled": 3, "geoblocked": 3, "works": 2, "unknown": 1}
 
-# Hosting and CDN zones shared by unrelated sites: list the host, never the zone.
+# shared hosting and CDN zones: always list the full host, never the zone
 SHARED = ("cloudfront.net", "amazonaws.com", "azureedge.net", "azurefd.net", "azurewebsites.net", "akamaized.net",
           "akamaihd.net", "edgekey.net", "fastly.net", "fastlylb.net", "googleusercontent.com", "appspot.com",
           "firebaseapp.com", "web.app", "github.io", "githubusercontent.com", "vercel.app", "netlify.app",
@@ -54,8 +49,8 @@ def name(r):
 
 
 def verdicts(home, abroad):
-    """host -> verdict, for pages and the resources they pull in. A host seen both
-    as a page and as a URL keeps its worst verdict."""
+    """{host: verdict} for pages and their resources. If a host shows up more than
+    once (as a page and as a URL), the worst verdict wins."""
     out = {}
     pages = {host: scan.verdict(record, abroad.get(host)) for host, record in home.items()}
     resources, _ = scan.resource_verdicts(home, abroad)
@@ -89,14 +84,13 @@ def read(path):
 
 
 def covering(data, cache):
-    """Domains that ru-unreachable sends through the tunnel in every variant without
-    scan-broken, and ads."""
+    """(curated domains in ru-unreachable other than scan-broken, ads)"""
     categories = rules.load_dir(data)
     whole = categories["ru-unreachable"]
     rest = rules.Category("rest", links=[(link, where) for link, where in whole.links
                                          if link.op == "include" and link.target != "scan-broken"])
     resolver = Resolver({**categories, "rest": rest}, cache)
-    # bulk lists are cut down in smaller variants, so only curated rules count as cover
+    # bulk rules can be dropped in lite/standard, so they don't count
     cover = {r.value for r, origin in resolver.resolve("rest").items() if r.kind == "domain" and not origin.bulk}
     ads = {r.value for r in resolver.resolve("ads") if r.kind in ("domain", "full")}
     return cover, ads
@@ -111,7 +105,7 @@ def clean(broken, working, cover, ads):
         if any(s in cover for s in rules.suffixes(host)) or host in ads:
             continue
         if not r.startswith("full:") and any(p in names for p in parents):
-            continue  # its parent domain is listed already
+            continue
         kept.add(r)
     return kept, {r for r in working if r not in kept}
 

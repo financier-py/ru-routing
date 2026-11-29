@@ -27,7 +27,7 @@ class CompareTest(unittest.TestCase):
         home = visit(status=None, error="Timeout 30000ms exceeded", site=(0, 1, ["net::ERR_TIMED_OUT"]))
         self.assertEqual(compare(home, ABROAD), ("broken", ["site"]))
 
-    def test_host_failing_abroad_too_proves_nothing(self):
+    def test_ignores_hosts_failing_abroad(self):
         home = visit(site=(5, 0, []), cdn=(10, 0, []), ads=(0, 1, ["net::ERR_FAILED"]))
         self.assertEqual(compare(home, ABROAD), ("works", []))
 

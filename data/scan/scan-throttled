@@ -2,7 +2,7 @@
 # home connection, while abroad they load in full. A /24 is listed when most of
 # the sites sampled in it froze in every home scan. Blocking here also depends on
 # the site, so a few sites in these networks still work. Written by
-# tools/hostings.py report --subnets --slowed, don't edit by hand.
+# tools/hostings.py report --slowed, don't edit by hand.
 
 ip:2.16.175.0/24
 ip:2.21.192.0/24

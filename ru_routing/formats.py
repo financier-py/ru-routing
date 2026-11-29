@@ -1,9 +1,8 @@
-"""Output formats: geosite.dat / geoip.dat for Xray, rule-sets for Mihomo, plain text.
+"""Writers for geosite.dat/geoip.dat, Mihomo rule-sets and plain text.
 
-The .dat files are protobuf (see v2ray-core app/router/routercommon/common.proto).
-The encoding is simple enough to write by hand, which keeps the project free of
-dependencies. Mihomo's .mrs is a compressed succinct trie, so it is made by the
-mihomo binary itself (`mihomo convert-ruleset`).
+The .dat files are protobuf (v2ray-core app/router/routercommon/common.proto),
+encoded by hand to avoid a dependency. .mrs files are made by
+`mihomo convert-ruleset`.
 """
 
 import ipaddress
@@ -12,6 +11,8 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+from .rules import Rule
 
 DOMAIN_TYPE = {"keyword": 0, "regexp": 1, "domain": 2, "full": 3}
 
@@ -33,8 +34,8 @@ def _int(field, value):
     return _varint(field << 3) + _varint(value) if value else b""
 
 
-def geosite(categories):
-    """{name: [Rule]} -> geosite.dat. Xray looks codes up in upper case."""
+def geosite(categories: dict[str, list[Rule]]) -> bytes:
+    # Xray matches category codes in upper case
     entries = []
     for name, rules in sorted(categories.items()):
         domains = b"".join(
@@ -44,8 +45,7 @@ def geosite(categories):
     return b"".join(entries)
 
 
-def geoip(categories):
-    """{name: [Rule]} with ip rules -> geoip.dat."""
+def geoip(categories: dict[str, list[Rule]]) -> bytes:
     entries = []
     for name, rules in sorted(categories.items()):
         nets = map(ipaddress.ip_network, (r.value for r in rules))
@@ -54,19 +54,19 @@ def geoip(categories):
     return b"".join(entries)
 
 
-def text(rules):
+def text(rules: list[Rule]) -> str:
     return "".join(f"{r}\n" for r in rules)
 
 
-def mihomo_domains(rules):
-    """Mihomo's domain rule-set: +.example.com for a domain with subdomains,
-    example.com for an exact name. Keywords and regexps don't fit the format."""
+def mihomo_domains(rules: list[Rule]) -> str:
+    """+.example.com for domain rules, example.com for full ones. Keywords and
+    regexps can't be expressed in this format and are skipped."""
     return "".join(("+." if r.kind == "domain" else "") + r.value + "\n"
                    for r in rules if r.kind in ("domain", "full"))
 
 
-def mihomo_classical(rules):
-    """The slower classical format, for categories that need keywords or regexps."""
+def mihomo_classical(rules: list[Rule]) -> str:
+    """Classical rule-set, for categories with keywords or regexps."""
     kind = {"domain": "DOMAIN-SUFFIX", "full": "DOMAIN", "keyword": "DOMAIN-KEYWORD", "regexp": "DOMAIN-REGEX"}
     return "".join(f"{kind[r.kind]},{r.value}\n" for r in rules if r.kind in kind)
 
@@ -76,7 +76,7 @@ def find_mihomo():
 
 
 def mrs(binary, behavior, text_data, out):
-    """Convert a text rule-set to .mrs. behavior is "domain" or "ipcidr"."""
+    """behavior is "domain" or "ipcidr"."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as src:
         src.write(text_data)
         src.flush()

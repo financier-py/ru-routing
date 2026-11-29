@@ -1,5 +1,5 @@
 # Everything known not to open from Russia without a tunnel: blocked,
-# geoblocked or throttled. IP checkers are left out on purpose.
+# geoblocked or throttled. IP checkers are excluded.
 
 include:ru-blocked
 include:geoblock-ru

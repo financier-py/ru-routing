@@ -33,7 +33,7 @@ class VerdictTest(unittest.TestCase):
     def test_stub_page(self):
         self.assertEqual(verdict(home(marks=["block"]), OK), "blocked")
 
-    def test_no_answer_proves_nothing(self):
+    def test_dns_timeout_is_unknown(self):
         self.assertEqual(verdict(home(status=None, stage="dns", bytes=0), OK), "unknown")
         self.assertEqual(verdict(home(status=None, stage="dns", error="gaierror: no A record for hp.com"), OK), "blocked")
         self.assertEqual(verdict(home(status=None, stage="connect", error="OSError: [Errno 19] No such device"), OK), "unknown")

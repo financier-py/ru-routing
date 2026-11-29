@@ -1,18 +1,18 @@
-"""Variants: the same categories, with bulk lists cut down to a size.
+"""Variants: the same categories with bulk lists trimmed by popularity.
 
-Bulk lists (the full registry and the like) hold millions of domains, most of
-which nobody opens. A variant keeps every curated entry and takes bulk entries
-in order of popularity in Russia, as seen by Chrome (CrUX), until its limit.
+Curated rules are always kept. Bulk rules (the full registry etc.) are kept in
+CrUX rank order up to the variant's limit.
 """
 
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .rules import suffixes
+from .resolve import Origin
+from .rules import Rule, suffixes
 
 UNRANKED = 10**7
-ABROAD = 10**6  # added to ranks from outside Russia: CrUX buckets stop at a million
+ABROAD = 10**6  # offset for non-Russian ranks, CrUX buckets go up to 1M
 
 
 @dataclass
@@ -28,11 +28,8 @@ def load_config(path):
     return [Variant(name, **spec) for name, spec in config.items()]
 
 
-def popularity(values, ranks):
-    """Best rank of any visited host under each domain.
-
-    `ranks` yields (host, rank). The cost depends on the number of ranked hosts,
-    not on the size of the lists."""
+def popularity(values, ranks) -> dict[str, int]:
+    """{domain: best rank of any host under it}, for domains in `values`."""
     wanted = set(values)
     best = {}
     for host, rank in ranks:
@@ -43,8 +40,7 @@ def popularity(values, ranks):
 
 
 def russia_first(cache):
-    """CrUX ranks with Russia ahead: a top-1000 site in Germany comes after
-    every ranked site in Russia."""
+    """CrUX ranks for Russia, then other countries ranked after all Russian ones."""
     yield from cache.ranks(countries=["ru"])
     others = [c for c in cache.source("crux").countries if c != "ru"]
     for host, rank in cache.ranks(countries=others):
@@ -55,13 +51,12 @@ def bulk_domains(categories):
     return {r.value for entries in categories.values() for r, o in entries.items() if o.bulk}
 
 
-def apply(variant, categories, rank):
-    """Cut bulk entries of every category down to what the variant allows.
+def apply(variant: Variant, categories: dict[str, dict[Rule, Origin]],
+          rank: dict[str, int]) -> dict[str, dict[Rule, Origin]]:
+    """Trim bulk rules to the variant's limit.
 
-    `categories` maps a name to {Rule: Origin}, and so does the result. `rank` holds
-    the popularity of bulk domains (see `popularity`); unranked ones nobody visits.
-    The limit is shared by all categories, so a domain that sits in several of them
-    counts once and is kept or dropped everywhere."""
+    The limit is global, so a domain in several categories is kept or dropped in
+    all of them. Unranked bulk domains are always dropped unless bulk = "all"."""
     categories = {n: e for n, e in categories.items() if n not in variant.skip}
     if variant.bulk == "all":
         return categories

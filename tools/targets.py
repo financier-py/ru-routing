@@ -1,17 +1,11 @@
-"""Hosts worth scanning from Russia, most visited first.
+"""Make targets.txt for volunteer scans, most visited first.
 
     python -m tools.targets dist/lite > targets.txt
 
-Two kinds of hosts, mixed by popularity:
-- everything the variant sends through a tunnel (ru-unreachable): is it really
-  broken, or does it open fine without a VPN?
-- foreign sites popular in Russia that no list mentions: do any of them fail?
-
-Service checks from probes.txt go first.
-
-Popularity comes from the CrUX lists in the cache (run `python -m ru_routing fetch`).
-A domain from the lists is checked through its most visited host, so that
-`example.com` is tested as `www.example.com` when that is what people open.
+Includes everything in ru-unreachable (to find what actually works) and
+foreign sites popular in Russia that aren't listed (to find what's broken),
+sorted by CrUX rank, with probes.txt first. Listed domains are checked via
+their most visited host, e.g. www.example.com rather than example.com.
 """
 
 import sys
@@ -21,7 +15,7 @@ from ru_routing import sources
 from ru_routing.rules import suffixes
 from ru_routing.variants import UNRANKED
 
-SKIP = ("ru", "su", "xn--p1ai", "ua")  # Russian zones open anyway, .ua goes through the tunnel whole
+SKIP = ("ru", "su", "xn--p1ai", "ua")  # .ua is tunneled as a whole
 
 
 def main():

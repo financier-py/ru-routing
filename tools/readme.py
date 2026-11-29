@@ -9,7 +9,7 @@ from ru_routing import rules
 
 GROUPS = [
     ("What doesn't open from Russia", ["ru-unreachable", "ru-blocked", "geoblock-ru", "hand-checked"]),
-    ("Found by our scans", ["scan-broken", "scan-working", "scan-throttled"]),
+    ("Found by the scanner", ["scan-broken", "scan-working", "scan-throttled"]),
     ("Services", ["ai", "discord", "google", "hdrezka", "hypixel", "meta", "roblox", "telegram", "tiktok",
                   "twitter", "youtube", "torrent"]),
     ("Keep outside the tunnel", ["ru", "ip-check", "push", "os-updates"]),

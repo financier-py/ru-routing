@@ -1,18 +1,15 @@
-"""Which hosting networks are slowed down from Russia.
+"""Find hosting networks that are throttled from Russia.
 
-Blocking by address hits whole networks at once: a site on a throttled
-hosting freezes after the first few kilobytes, whatever its name. So hostings
-are checked by sample: sites that load fully from abroad are grouped by the
-network (ASN) of their address, and a few from each network are scanned from
-home like any other target.
+IP-based throttling freezes every site in a network after ~16 KB. To find such
+networks, take sites that load fully from abroad, group them by ASN (or /24),
+and scan a sample of each group from home.
 
     python -m tools.hostings pick abroad.jsonl... --skip ru-unreachable.txt > hostings.txt
     python -m ru_routing scan hostings.txt -o home.jsonl --jobs 20
     python -m tools.hostings report home.jsonl --abroad abroad-now.jsonl
 
-To go down to single /24 subnets, start from a big list of sites instead:
-resolve it abroad, take a few names per subnet, scan those abroad to find the
-ones that give a full page, and pick from that scan with --per-subnet.
+For single /24s, resolve a big list abroad, take a few names per subnet, scan
+them abroad to find full pages, and pick from that scan with --per-subnet.
 
     python -m tools.hostings resolve top-1m.txt > resolved.tsv
     python -m tools.hostings spread resolved.tsv --skip ru-unreachable.txt > candidates.txt
@@ -34,7 +31,7 @@ from ru_routing import scan, sources
 from ru_routing.rules import suffixes
 
 TABLE = "https://iptoasn.com/data/ip2asn-v4.tsv.gz"
-FULL_PAGE = 100_000  # a scan reads 128 KB at most; a page this big shows a freeze at 16 KB
+FULL_PAGE = 100_000  # bytes; big enough that a 16 KB freeze is obvious
 SLOWED_HEADER = """# Hosting networks where pages freeze after the first 15 KB or so from a Russian
 # home connection, while abroad they load in full. A /24 is listed when most of
 # the sites sampled in it froze in every home scan. Blocking here also depends on
@@ -58,7 +55,6 @@ class Networks:
                     self.rows.append((int(ipaddress.ip_address(end)), int(asn), country, name))
 
     def lookup(self, ip):
-        """(asn, country, name) for an address, or None."""
         n = int(ipaddress.ip_address(ip))
         i = bisect.bisect_right(self.starts, n) - 1
         if i >= 0 and n <= self.rows[i][0]:
@@ -74,7 +70,7 @@ def address(host):
 
 
 def resolve(args):
-    """In chunks: pool.map over a million names would queue them all at once."""
+    # in chunks, pool.map would queue a million futures at once
     hosts = scan.load_targets(args.sites)
     with ThreadPoolExecutor(args.jobs) as pool:
         for start in range(0, len(hosts), 10_000):
@@ -94,12 +90,12 @@ def skip_names(paths):
 
 
 def wanted(host, names):
-    """Russian zones and blocked names would hide what the network does."""
+    # skip Russian zones and names that are blocked anyway
     return not host.endswith((".ru", ".su", ".xn--p1ai")) and not skipped(host, names)
 
 
 def spread(args):
-    """A few names from every /24 of the chosen networks, busiest subnets first."""
+    """A few names per /24, busiest subnets first."""
     networks = Networks(args.table)
     names = skip_names(args.skip)
     subnets = defaultdict(lambda: defaultdict(list))
@@ -145,7 +141,7 @@ def pick(args):
     chosen_asns += [asn for asn in args.also if asn in sizes and asn not in chosen_asns]
     for asn in chosen_asns:
         total = sizes[asn]
-        # one site per /24 first, so a network is not judged by a single address
+        # round-robin over /24s so one address doesn't dominate the sample
         subnets = sorted(by_asn[asn].values(), key=len, reverse=True)
         chosen = []
         while len(chosen) < args.per_network and any(subnets):
@@ -157,8 +153,8 @@ def pick(args):
 
 
 def report(args):
-    """One file per home pass. A site counts only where every pass agrees;
-    a site that froze once and loaded once is "unstable", not slowed down."""
+    """Table of networks from one or more home passes. A site whose passes disagree
+    counts as unstable."""
     networks = Networks(args.table)
     passes, abroad = [scan.records(p) for p in args.home], scan.load(*args.abroad)
     rows = defaultdict(Counter)

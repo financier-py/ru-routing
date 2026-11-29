@@ -1,6 +1,4 @@
-"""Category file format.
-
-A superset of v2fly/domain-list-community:
+"""Category files. The format is v2fly/domain-list-community plus a few kinds:
 
     # first comment block is the description
     youtube.com                  same as domain:youtube.com
@@ -25,7 +23,7 @@ from pathlib import Path
 DOMAIN_KINDS = ("domain", "full", "keyword", "regexp")
 KINDS = DOMAIN_KINDS + ("ip", "asn", "resolve")
 
-NO_ATTRS = frozenset()  # shared: millions of rules have no attributes, and an empty set costs 200 bytes
+NO_ATTRS = frozenset()  # shared, an empty frozenset per rule adds up to hundreds of MB
 
 _label = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
 
@@ -76,7 +74,7 @@ def normalize_domain(value):
     return value
 
 
-def parse_rule(text, attrs=NO_ATTRS):
+def parse_rule(text: str, attrs=NO_ATTRS) -> Rule:
     kind, sep, value = text.partition(":")
     if not sep or kind not in KINDS:
         kind, value = "domain", text
@@ -102,7 +100,7 @@ def parse_rule(text, attrs=NO_ATTRS):
 
 
 def parse_line(line):
-    """Return a Rule, a Link or None for a blank line."""
+    """Rule, Link, or None for an empty line."""
     line = line.split("#", 1)[0].strip()
     if not line:
         return None
@@ -112,7 +110,7 @@ def parse_line(line):
         raise FormatError(f"unexpected {stray[0]!r}")
     attrs = frozenset(t[1:] for t in tail if t.startswith("@") and not t.startswith("@-")) or NO_ATTRS
     drop = frozenset(t[2:] for t in tail if t.startswith("@-")) or NO_ATTRS
-    # v2fly affiliations (&name) only matter for v2fly's own build
+    # &name (v2fly affiliations) are ignored
     if head.startswith(("include:", "exclude:")):
         op, target = head.split(":", 1)
         return Link(op, target, attrs, drop)
@@ -121,9 +119,8 @@ def parse_line(line):
     return parse_rule(head, attrs)
 
 
-def parse(name, text, origin, strict=True):
-    """Parse a category file. strict=False counts and skips bad lines, which is
-    what upstream lists need: one typo there should not stop the build."""
+def parse(name: str, text: str, origin: str, strict=True) -> Category:
+    """With strict=False, bad lines are counted and skipped (for upstream lists)."""
     category = Category(name)
     description = []
     for n, line in enumerate(text.splitlines(), 1):
@@ -148,10 +145,8 @@ def parse(name, text, origin, strict=True):
 
 
 def stream(name, lines, origin):
-    """A category read lazily from an upstream list with millions of lines.
-
-    Rules come out one at a time and bad lines are counted, not raised, so a
-    huge list never sits in memory twice. Upstream lists have no includes."""
+    """Like parse, but rules are a generator, for upstream lists with millions of
+    lines. Bad lines are counted, includes are not supported."""
     category = Category(name, rules=None)
 
     def read():
@@ -168,18 +163,18 @@ def stream(name, lines, origin):
     return category
 
 
-def load(path):
+def load(path) -> Category:
     path = Path(path)
     return parse(path.name, path.read_text(encoding="utf-8"), path.as_posix())
 
 
-def load_dir(root):
-    """Every category under data/: hand-written ones on top, scan results in scan/."""
+def load_dir(root) -> dict[str, Category]:
+    """All category files under root, subfolders included (data/scan/)."""
     paths = sorted(p for p in Path(root).rglob("*") if p.is_file() and not p.name.startswith("."))
     return {p.name: load(p) for p in paths}
 
 
 def suffixes(host):
-    """www.example.com, example.com, com"""
+    """'www.example.com' -> www.example.com, example.com, com"""
     parts = host.split(".")
     return (".".join(parts[i:]) for i in range(len(parts)))

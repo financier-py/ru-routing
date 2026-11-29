@@ -1,6 +1,6 @@
-"""Opening a page the way a browser without a VPN would, and noting how it went.
+"""Fetch a page over HTTPS the way a browser would and record how far it got.
 
-Only the standard library: friends run this on whatever Python they have.
+Standard library only, so volunteers can run it on any Python 3.11+.
 """
 
 import base64
@@ -16,15 +16,15 @@ import urllib.parse
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
-LIMIT = 128 * 1024          # bytes of a page worth reading
+LIMIT = 128 * 1024
 RESOURCE_LIMIT = 64 * 1024  # enough to tell a 16 KB stall from a full file
 CONNECT_TIMEOUT = 8
-READ_TIMEOUT = 10    # silence this long in the middle of a page is a stall
+READ_TIMEOUT = 10
 MAX_REDIRECTS = 5
-RESOURCES = 3       # other hosts a page loads from, checked along with it
-CACHE = 100_000     # names a resolver remembers; a sweep goes through millions
+RESOURCES = 3       # third-party hosts checked per page
+CACHE = 100_000     # max cached DNS answers per resolver
 
-TLS = ssl.create_default_context()  # loading the system CAs for every request costs more than the request
+TLS = ssl.create_default_context()  # create once, loading CAs is slow
 
 MARKERS = {
     "geo": ["not available in your country", "not available in your region", "unavailable in your country",
@@ -35,23 +35,21 @@ MARKERS = {
     "block": ["доступ к информационному ресурсу ограничен", "eais.rkn.gov.ru", "blocked.rt.ru",
               "warning.rt.ru", "ресурс заблокирован"],
 }
-# Bot checks are recognised by their title: plenty of normal pages mention "captcha" somewhere.
+# match bot checks by title only, many normal pages mention "captcha" somewhere
 CHALLENGE_TITLES = ["just a moment", "attention required", "checking your browser", "ddos-guard",
                     "verifying you are human", "confirm you are human", "один момент", "проверка браузера"]
 _title = re.compile(rb"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _resource = re.compile(rb"""(?:src|href)=["'](?:https:)?//([a-z0-9.-]+\.[a-z]{2,})(/[^"'\s>]*)""", re.IGNORECASE)
-# A redirect to a page like /app-unavailable-in-region or ?location=unsupported is a refusal.
+# e.g. /app-unavailable-in-region, ?location=unsupported
 refusal_url = re.compile(r"unsupported|unavailable|not[-_]available|restricted", re.IGNORECASE)
 
 
-# DNS over HTTPS servers to fall back on: VPN apps on Windows catch every DNS packet
-# on port 53, while HTTPS gets around them like any other traffic.
+# Fallback for Windows, where VPN clients intercept everything on port 53.
 DOH = [("1.1.1.1", "cloudflare-dns.com"), ("8.8.8.8", "dns.google")]
-FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # where VPN apps' own DNS points everything
+FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # fake-ip range of VPN clients
 
 
 def dns_query(host, qid=0x1234):
-    """An A query for one name, as it goes on the wire."""
     return struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"".join(
         bytes([len(p)]) + p.encode() for p in host.split(".")) + b"\0\0\1\0\1"
 
@@ -110,15 +108,15 @@ def _ask_https(ip, name, host, route):
 def _ask_system(host):
     address = socket.gethostbyname(host)
     if ipaddress.ip_address(address) in FAKE_IP:
-        raise OSError("the system resolver belongs to a VPN")
+        raise OSError("system resolver returns fake-ip addresses")
     return address
 
 
 def resolve_via(server, route=None):
-    """A resolver that asks DNS directly, for when the system one belongs to a VPN.
+    """Return a resolve(host) function that bypasses the system resolver.
 
-    Tries the router, then the router over TCP, then DNS over HTTPS, then the
-    system resolver if it gives real addresses. The first way that answers is kept."""
+    Tries UDP and TCP to `server`, then DoH, then the system resolver, and sticks
+    with the first method that works."""
     ways = [lambda h: _ask(server, h, route, tcp=False), lambda h: _ask(server, h, route, tcp=True)]
     ways += [lambda h, ip=ip, name=name: _ask_https(ip, name, h, route) for ip, name in DOH]
     ways.append(_ask_system)
@@ -172,7 +170,7 @@ def _get(host, path, route, resolver, result, limit=LIMIT):
         sock.settimeout(READ_TIMEOUT)
         conn = http.client.HTTPConnection(host)
         conn.sock = sock
-        # http.client sends the request line as ASCII; redirects may point to Cyrillic paths
+        # http.client wants an ASCII request line; redirects can have Cyrillic paths
         conn.request("GET", urllib.parse.quote(path, safe="/?&=%:+,;@!$'()*~#[]"), headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*",
                                            "Accept-Language": "ru,en;q=0.8", "Accept-Encoding": "identity"})
         response = conn.getresponse()
@@ -197,8 +195,8 @@ def _ascii(host):
     return host if host.isascii() else host.encode("idna").decode()
 
 
-def split_target(target):
-    """"example.com" or "https://example.com/path" -> (host, path)."""
+def split_target(target: str) -> tuple[str, str]:
+    """'example.com' or 'https://example.com/path' -> (host, path)"""
     if "://" not in target:
         return target, "/"
     url = urllib.parse.urlsplit(target)
@@ -206,7 +204,7 @@ def split_target(target):
 
 
 def resources(host, body):
-    """A few scripts, styles and images the page loads from other hosts, scripts first."""
+    """Up to RESOURCES third-party URLs from the page, scripts and styles first."""
     found = {}
     for m in _resource.finditer(body[:LIMIT]):
         other, path = m.group(1).decode().lower(), m.group(2).decode(errors="replace")
@@ -216,11 +214,11 @@ def resources(host, body):
     return [f"https://{h}{p}" for h, p in ordered[:RESOURCES]]
 
 
-def fetch(target, route=None, resolver=None, deep=True):
-    """Open a host or an https URL, following redirects; return what happened as a dict.
+def fetch(target: str, route=None, resolver=None, deep=True) -> dict:
+    """Fetch a host or an https URL, following redirects, and return a result dict.
 
-    With deep=True a few resources the page pulls from other hosts are fetched too:
-    a page can load fine while its scripts stall on a throttled CDN."""
+    With deep=True also fetch a few third-party resources, since a page can load
+    while its CDN is throttled."""
     result = {"host": target, "status": None, "bytes": 0, "error": None, "stage": None, "ip": None}
     start = time.monotonic()
     url_host, path = split_target(target)
@@ -232,7 +230,7 @@ def fetch(target, route=None, resolver=None, deep=True):
             break
         status, location, body = _get(url_host, path, route, resolver, result, LIMIT if deep else RESOURCE_LIMIT)
         if status is None:
-            result["status"] = None  # a redirect that led to a stall is a stall, not the redirect's 301
+            result["status"] = None  # don't keep the 301 if the redirect target stalled
             break
         result.update(status=status, bytes=len(body), final=f"{url_host}{path}")
         if status in (301, 302, 303, 307, 308) and location:

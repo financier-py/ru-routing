@@ -1,4 +1,4 @@
-"""Release notes: what changed since the last release, and how big each list is.
+"""Release notes: changes since the last release and list sizes.
 
     python -m tools.notes dist --previous last/full --memory memory.txt > notes.md
 """
@@ -12,7 +12,7 @@ def lines(path):
 
 
 def sizes(variant):
-    """category -> (domains, networks)"""
+    """{category: [domains, networks]}"""
     out = {}
     for kind, column in (("geosite", 0), ("geoip", 1)):
         for path in (variant / "text" / kind).glob("*.txt"):

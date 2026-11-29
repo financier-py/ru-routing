@@ -1,6 +1,5 @@
-# Hosts checked by hand from a Russian home connection: broken at home, fine
-# abroad. The scanner can't find these on its own: they serve a site's files,
-# they aren't sites.
+# Hosts checked by hand from a Russian home connection, broken at home and fine
+# abroad. File and API hosts that the scanner doesn't reach by itself.
 
 full:d1dlmcr85iqnpo.cloudfront.net   # discuss.ai.google.dev scripts, freeze at 16 KB
 full:d3qe71uytubmmx.cloudfront.net   # images of the same forum

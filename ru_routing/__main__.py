@@ -22,7 +22,7 @@ def write(path, data):
 
 
 def write_variant(out, chosen, mihomo):
-    # a .dat file is entries one after another, so categories go out one at a time
+    # .dat files are just concatenated entries, so write them category by category
     for old in ("text", "mihomo"):
         shutil.rmtree(out / old, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)

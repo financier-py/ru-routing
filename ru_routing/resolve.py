@@ -1,4 +1,4 @@
-"""Expanding categories: includes, excludes, attribute filters and ASNs."""
+"""Resolve categories: includes, excludes, attributes, ASNs."""
 
 import ipaddress
 import re
@@ -8,19 +8,18 @@ from .rules import DOMAIN_KINDS, FormatError, Rule, suffixes
 
 
 class Origin(NamedTuple):
-    where: str  # file and line, or the upstream list
-    bulk: bool  # came only from a bulk list, so variants may trim it
+    where: str  # file:line or upstream list
+    bulk: bool  # from a bulk list, so smaller variants may drop it
 
 
 def merge(out, rule, origin):
-    """Add a rule, preferring an origin that is not bulk."""
+    """Add a rule; a curated origin replaces a bulk one."""
     old = out.get(rule)
     if old is None or (old.bulk and not origin.bulk):
         out[rule] = origin
 
 
 def excluder(excluded):
-    """Predicate telling whether a rule is matched by one of the excluded rules."""
     exact = {(r.kind, r.value) for r in excluded}
     domains = {r.value for r in excluded if r.kind == "domain"}
     nets = [ipaddress.ip_network(r.value) for r in excluded if r.kind == "ip"]
@@ -38,8 +37,7 @@ def excluder(excluded):
     return hit
 
 
-def matches(rule, target):
-    """Does `rule` match a host name or an IP address?"""
+def matches(rule: Rule, target: str) -> bool:
     if rule.kind == "ip":
         try:
             return ipaddress.ip_address(target) in ipaddress.ip_network(rule.value)
@@ -56,8 +54,8 @@ def matches(rule, target):
     return False
 
 
-def minimize(entries):
-    """Drop duplicates and rules already matched by a broader domain or network."""
+def minimize(entries: dict[Rule, Origin]) -> dict[Rule, Origin]:
+    """Drop duplicates and rules covered by a wider domain or network."""
     out = {}
     for rule, origin in entries.items():
         merge(out, rule if not rule.attrs else Rule(rule.kind, rule.value), origin)
@@ -88,7 +86,7 @@ def minimize(entries):
 class Resolver:
     def __init__(self, local, upstream):
         self.local = local  # name -> Category
-        self.upstream = upstream  # Cache
+        self.upstream = upstream  # sources.Cache
         self._done = {}
 
     def _category(self, ref):
@@ -100,10 +98,10 @@ class Resolver:
         return self.upstream.category(namespace, name)
 
     def _rules(self, ref, category):
-        """Rules of one category with their origins; ASNs and names become networks."""
+        """Yield (rule, origin), expanding asn: and resolve: into ip rules."""
         namespace, _, name = ref.rpartition("/")
         bulk = bool(namespace) and self.upstream.source(namespace).is_bulk(name)
-        origins = {}  # one Origin per place, not per rule: lists can have millions of rules
+        origins = {}  # share Origin objects, lists can have millions of rules
         for rule, where in category.rules:
             if rule.kind == "asn":
                 for prefix in self.upstream.asn(rule.value):
@@ -115,15 +113,14 @@ class Resolver:
                 yield rule, origins.get(where) or origins.setdefault(where, Origin(where, bulk))
 
     def _items(self, ref, stack):
-        """(rule, origin) pairs of an included category. Plain upstream lists have no
-        includes of their own, so they flow straight in without being kept anywhere."""
+        # plain upstream lists have no includes, so stream them instead of resolving
         namespace = ref.rpartition("/")[0]
         if namespace and self.upstream.source(namespace).format != "v2fly":
             return self._rules(ref, self._category(ref))
         return self.resolve(ref, stack).items()
 
-    def resolve(self, ref, _stack=()):
-        """Map every rule of a category to the place it came from."""
+    def resolve(self, ref: str, _stack=()) -> dict[Rule, Origin]:
+        """{Rule: Origin} for a category, local or upstream."""
         if ref in self._done:
             return self._done[ref]
         if ref in _stack:
@@ -137,7 +134,7 @@ class Resolver:
 
         excluded = []
         for link, _ in category.links:
-            # inside a v2fly list, `include:google` means v2fly/google
+            # in a v2fly list, include:google means v2fly/google
             target = link.target if "/" in link.target or not namespace else f"{namespace}/{link.target}"
             picked = ((r, o) for r, o in self._items(target, _stack + (ref,)) if link.accepts(r))
             if link.op == "include":
@@ -149,7 +146,7 @@ class Resolver:
         if excluded:
             hit = excluder(excluded)
             out = {r: o for r, o in out.items() if not hit(r)}
-        if not namespace:  # upstream lists are included once, keeping them would only cost memory
+        if not namespace:  # upstream lists are only included once, don't cache them
             self._done[ref] = out
         return out
 

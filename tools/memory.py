@@ -1,20 +1,15 @@
-"""How much memory the lists cost a VPN core, as close to iOS as Linux allows.
+"""Measure how much memory the lists add to Xray and Mihomo.
 
     python -m tools.memory --xray ./xray --mihomo ./mihomo dist/lite dist/standard
 
-Each core is started twice: with a config that uses every category of the
-variant, and with the same config minus the lists. The difference is what the
-lists cost. Peak is the highest anonymous RSS seen while the core starts up:
-iOS kills a VPN extension at the moment it crosses 50 MB, so the peak matters
-more than the steady state, and --max-peak checks the whole core's peak, not
-the lists' share. The share is a difference of two peaks that depend on when
-the Go collector runs, and for mihomo it swings by several MiB between runs.
+Each core runs twice, with every category of the variant and with none; the
+difference is the cost of the lists. We look at peak anonymous RSS during
+startup, because iOS kills a network extension as soon as it goes over 50 MB.
+--max-peak applies to the core's total peak. The lists' share is noisy (GC
+timing), especially for Mihomo.
 
-Xray picks its domain matcher by OS and on Linux builds the desktop one, which
-uses several times more memory than the one iOS gets. Build it with the mobile
-matcher for a fair number (see tools/build-xray.sh).
-
-Go runtime settings follow libXray on iOS: GOGC=10, GOMEMLIMIT=30MiB.
+Use an Xray built with the mobile domain matcher (tools/build-xray.sh); the
+Linux one uses several times more memory. GOGC and GOMEMLIMIT match libXray on iOS.
 """
 
 import argparse
@@ -27,7 +22,7 @@ import time
 from pathlib import Path
 
 ENV = {"GOGC": "10", "GOMEMLIMIT": "30MiB", "GOMAXPROCS": "2"}
-SETTLE = 8  # seconds to wait after start before taking the steady value
+SETTLE = 8  # seconds
 
 
 def rss_anon(pid):
@@ -39,7 +34,7 @@ def rss_anon(pid):
 
 
 def watch(cmd, cwd, env):
-    """Run a core, return (peak, steady) anonymous RSS in MiB."""
+    """(peak, steady) anonymous RSS in MiB"""
     proc = subprocess.Popen(cmd, cwd=cwd, env={**os.environ, **ENV, **env},
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     peak = steady = 0.0

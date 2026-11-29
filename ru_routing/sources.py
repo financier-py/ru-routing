@@ -1,7 +1,7 @@
-"""Downloading and reading upstream lists.
+"""Download and parse upstream lists.
 
-Every download lands in the cache. A failed or suspiciously small download
-keeps the previous copy, so one broken upstream never breaks the build.
+Downloads are cached. If a download fails or is smaller than `min`, the cached
+copy is used instead.
 """
 
 import collections
@@ -45,7 +45,7 @@ def load_config(path):
 
 
 def download(url, timeout=300, attempts=3):
-    """Network errors and 5xx get retried: RIPEstat drops a request now and then."""
+    """GET with retries on network errors, 5xx and 429 (RIPEstat is flaky)."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(1, attempts + 1):
         try:
@@ -54,7 +54,7 @@ def download(url, timeout=300, attempts=3):
         except urllib.error.HTTPError as e:
             if e.code < 500 and e.code != 429 or attempt == attempts:
                 raise
-        except (OSError, http.client.HTTPException) as e:  # a connection cut mid-file is not an OSError
+        except (OSError, http.client.HTTPException) as e:  # IncompleteRead isn't an OSError
             if attempt == attempts:
                 raise OSError(f"{type(e).__name__}: {e}") from e
         time.sleep(5 * attempt)
@@ -67,7 +67,7 @@ def count_lines(data):
 
 
 def plain_domains(text):
-    """Lists of bare domains come with all sorts of noise: comments, quotes, wildcards."""
+    """Domains from a plain list, without comments, quotes and *. prefixes."""
     for line in io.StringIO(text):
         line = line.split("#", 1)[0].strip().strip('"').removeprefix("*.").lstrip(".")
         if line:
@@ -75,9 +75,9 @@ def plain_domains(text):
 
 
 def named_hosts(text):
-    """no-russia-hosts lists a whole domain but names in a comment above it the
-    hosts that actually refuse Russia: copilot.microsoft.com for microsoft.com.
-    Where every comment line of a block is such a host, take those hosts."""
+    """For no-russia-hosts: a domain is often preceded by comments naming the hosts
+    that actually block Russia (copilot.microsoft.com above microsoft.com). If
+    every comment line in the block is such a host, yield those instead."""
     named = []
     for line in io.StringIO(text):
         line = line.strip()
@@ -93,7 +93,7 @@ def named_hosts(text):
 
 
 def ripe_delegated(text, country):
-    """Networks a RIR has delegated to a country, from its delegated-extended file."""
+    """Networks assigned to a country, from a RIR delegated-extended file."""
     for line in text.splitlines():
         parts = line.split("|")
         if len(parts) < 7 or parts[1] != country or parts[6] not in ("allocated", "assigned"):
@@ -192,15 +192,14 @@ class Cache:
         return self._archives[source.name]
 
     def asn(self, number):
-        """Announced prefixes of an autonomous system, from RIPEstat."""
+        """Prefixes announced by an AS, from RIPEstat."""
         url = f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{number}&sourceapp={USER_AGENT}"
         data = json.loads(self._fetch(f"asn/{number}.json", url))
         return sorted(p["prefix"] for p in data["data"]["prefixes"])
 
     def addresses(self, host):
-        """Current IPv4 and IPv6 addresses of a name, for services that are reached
-        by address (game servers, voice) and so can't be matched by domain.
-        Offline builds reuse what the last online build saw."""
+        """Addresses of a host, for resolve: rules (game and voice servers). Offline
+        builds use the addresses from the last online build."""
         path = self.root / "resolve" / host
         if not self.offline:
             try:
@@ -214,10 +213,8 @@ class Cache:
         return [str(ipaddress.ip_network(a)) for a in path.read_text().split()]
 
     def ranks(self, name="crux", countries=None):
-        """Yield (host, rank bucket) from the CrUX top lists of every configured country.
-
-        A host shows up once per list it is in; the caller keeps the best rank.
-        Monthly files appear a few weeks after the month ends, so try the last few."""
+        """Yield (host, rank) from the CrUX lists of each country, so a host can come
+        up several times. Tries the last few months, new files come out with a delay."""
         source = self.source(name)
         for country in countries or source.countries:
             path = "global" if country == "global" else f"country/{country}"
@@ -238,7 +235,7 @@ class Cache:
         return urls
 
     def fetch_all(self, asns=()):
-        """Download everything sources.toml mentions, for a later --offline build."""
+        """Download everything in sources.toml, for --offline builds."""
         jobs = []
         for source in self.sources.values():
             if source.format == "v2fly":
@@ -249,7 +246,7 @@ class Cache:
                 for name, spec in source.lists.items():
                     jobs.append(lambda key=f"{source.name}/{name}", spec=spec: self._fetch(key, spec["url"], spec.get("min", 1)))
         jobs += [lambda n=n: self.asn(n) for n in asns]
-        for job in jobs:  # one missing list should not stop the others
+        for job in jobs:
             try:
                 job()
             except FileNotFoundError as e:

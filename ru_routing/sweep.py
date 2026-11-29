@@ -1,11 +1,8 @@
-"""Checking a very long list of sites a little at a time, for weeks.
+"""Long-running scan of millions of sites, with state in SQLite.
 
-A sweep keeps its targets and every check in SQLite, so it can be stopped and
-picked up at any moment. From home each site gets two passes some hours
-apart, and a third when they disagree; from abroad, one. The two sides run
-on different machines and are put together later: `export` writes each pass
-as an ordinary scan file, which `verdicts`, tools/findings.py and
-tools/hostings.py already read.
+Home sites get two passes at least GAP apart, plus a third if they disagree.
+Abroad gets one pass. The two sides run on separate machines; `export` writes
+each pass as a normal scan file for tools/findings.py and tools/hostings.py.
 """
 
 import json
@@ -18,8 +15,8 @@ from pathlib import Path
 
 from . import probe
 
-GAP = 6 * 3600      # seconds between two home passes of one site
-ROUND = 20          # sites per job in a round; jobs and pauses are reconsidered between rounds
+GAP = 6 * 3600  # between two home passes of the same site
+ROUND = 20      # sites per job per round; pause and job count are rechecked between rounds
 CONTROL = ["ya.ru", "www.google.com"]
 
 SCHEMA = """
@@ -46,7 +43,7 @@ def connect(path):
 
 
 def add(db, lines, source):
-    """Lines of "priority host"; a host already queued keeps its better priority."""
+    """Queue "priority host" lines. Existing hosts keep the lower priority."""
     rows = []
     for line in lines:
         parts = line.split()
@@ -59,14 +56,11 @@ def add(db, lines, source):
 
 
 def due(db, side, limit, now):
-    """Sites waiting for their next pass, best priority first.
-
-    Abroad one pass is enough. At home a second pass comes once the first is
-    GAP old, and a third only for sites whose two passes disagreed."""
+    """Hosts due for their next pass, lowest priority number first."""
     first = "select host, priority from targets where passes = 0 order by priority limit :n"
     if side == "abroad":
         return [host for host, _ in db.execute(first, {"n": limit})]
-    # one indexed walk per kind of pass: with an OR the planner sorts all 4 million rows
+    # three LIMITed subqueries; a single OR query makes SQLite sort the whole table
     query = f"""select host from (
                     select * from ({first})
                     union all select * from (select host, priority from targets
@@ -78,7 +72,7 @@ def due(db, side, limit, now):
 
 
 def outcome(record):
-    """What a pass saw, coarsely: two passes that differ here need a third."""
+    """Coarse result of a pass; a third pass is scheduled when two of these differ."""
     if record["status"] is None or record.get("error"):
         return f"failed at {record.get('stage')}"
     marks = ",".join(sorted(record.get("marks", [])))
@@ -105,7 +99,6 @@ def jobs_now(day, night, hours, hour=None):
 
 
 def network_up(route, resolver):
-    """Both control sites failing means the home connection is down, not the sites."""
     return any(probe.fetch(host, route, resolver, deep=False)["status"] for host in CONTROL)
 
 
@@ -119,7 +112,7 @@ def status(db, side, path, state):
             "unsure": unsure, "last_hour": last_hour, "updated": int(time.time()), **state}
     tmp = Path(f"{path}.tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, path)  # the wall reads it every few seconds
+    os.replace(tmp, path)
 
 
 def run(path, side, day_jobs, night_jobs, night_hours, route=None, resolver=None, pause_file=None,
@@ -152,13 +145,13 @@ def run(path, side, day_jobs, night_jobs, night_hours, route=None, resolver=None
 def _fetch(host, route, resolver):
     try:
         return probe.fetch(host, route, resolver)
-    except Exception as e:  # noqa: BLE001 - one odd site must not stop a sweep that runs for weeks
+    except Exception as e:  # noqa: BLE001
         return {"host": host, "status": None, "bytes": 0, "stage": "scanner", "ip": None,
                 "error": f"{type(e).__name__}: {e}"[:120]}
 
 
 def export(path, out):
-    """Each pass as its own scan file: pass-1.jsonl, pass-2.jsonl and so on."""
+    """Write pass-1.jsonl, pass-2.jsonl, ... and return {pass: count}."""
     db = connect(path)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

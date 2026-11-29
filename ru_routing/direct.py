@@ -1,9 +1,8 @@
-"""Getting around a VPN that is running on the same machine.
+"""Bypass a local VPN by binding sockets to the physical interface.
 
-Most VPN apps add their own routes but leave the home connection in place.
-Sending from the home interface (Linux, macOS) or from its address (Windows)
-goes straight to the router, so a scan can run while the VPN keeps working.
-A VPN with a kill switch blocks this; the scan then asks to turn it off.
+Most VPN clients add routes but leave the default interface alone, so binding
+to it (or to its address on Windows) reaches the router directly. Doesn't work
+with a kill switch.
 """
 
 import ipaddress
@@ -61,8 +60,8 @@ def _windows():
         try:
             gateway, local = ipaddress.ip_address(parts[2]), ipaddress.ip_address(parts[3])
         except ValueError:
-            continue  # "On-link": a tunnel, not a router
-        key = (not local.is_private, int(parts[4]))  # a home network first, then the cheapest route
+            continue  # "On-link" means a tunnel
+        key = (not local.is_private, int(parts[4]))  # prefer a LAN address, then the lowest metric
         if best is None or key < best[0]:
             best = (key, Direct(address=str(local), dns=str(gateway)))
     return best and best[1]
@@ -78,7 +77,7 @@ def _macos():
 
 
 def find():
-    """The home connection, or None if there is no obvious one."""
+    """Find the physical default route, or None."""
     try:
         if sys.platform.startswith("linux"):
             return _linux()
@@ -92,7 +91,7 @@ def find():
 
 
 def keep_awake():
-    """Stop the computer from sleeping while a long scan runs."""
+    """Keep the machine from sleeping during a long scan."""
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED

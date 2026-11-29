@@ -1,12 +1,10 @@
-"""Domains that no longer exist anywhere.
+"""Find dead domains in block lists.
 
-Block lists keep every domain ever blocked, and most casino and cinema
-mirrors in them are long gone. A domain counts as dead when several public
-resolvers abroad all answer NXDOMAIN for it, in two checks a week apart:
-a mirror often comes back on the same name, and one bad night proves nothing.
-A timeout is not an answer.
+A domain is dead if 1.1.1.1, 8.8.8.8 and 9.9.9.9 all return NXDOMAIN in two
+checks at least a week apart (mirrors tend to come back under the same name).
+Timeouts don't count. Run from outside Russia.
 
-    python -m tools.dead check names.txt -o dead-1.jsonl      # from abroad
+    python -m tools.dead check names.txt -o dead-1.jsonl
     python -m tools.dead pick dead-1.jsonl dead-2.jsonl > data/dead
 """
 
@@ -28,7 +26,7 @@ MIN_DAYS = 7
 
 
 def ask(server, name, timeout=3):
-    """The response code a resolver gives for an A query, or "timeout"."""
+    """rcode name for an A query, or "timeout"."""
     qid = random.randrange(1 << 16)
     query = dns_query(name, qid)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

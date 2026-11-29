@@ -1,12 +1,9 @@
-"""Opening sites in a real browser and noting every host a page talks to.
+"""Browser check: open sites in Chromium and record every host each page requests.
 
-The plain scanner sees one HTML file. A browser also runs the scripts, so it
-sees the APIs, CDNs and players a page pulls in, and the text a page shows
-after them ("not available in your country" often comes from a script).
-Comparing the same visit from Russia and from abroad shows which of those
-hosts are broken at home, not just whether the page as a whole opened.
+Catches what the plain scanner can't see: APIs and CDNs loaded by scripts, and
+"not available in your country" messages rendered by JavaScript.
 
-Needs Playwright: pip install playwright && playwright install chromium.
+Requires Playwright (pip install playwright && playwright install chromium).
 """
 
 import asyncio
@@ -19,8 +16,8 @@ from pathlib import Path
 
 from . import probe, scan
 
-PAGE_TIMEOUT = 30_000  # ms for the page itself to arrive
-SETTLE = 10_000        # ms for scripts to make their requests; "load" waits for every tracker
+PAGE_TIMEOUT = 30_000  # ms
+SETTLE = 10_000        # ms to wait for networkidle; waiting for "load" hangs on trackers
 TRACE = "https://www.cloudflare.com/cdn-cgi/trace"
 
 
@@ -29,14 +26,13 @@ def host_of(url):
 
 
 def user_agent(browser):
-    """Headless Chromium names itself HeadlessChrome, and bot checks stop it at the door."""
+    # the default UA says HeadlessChrome and gets blocked by bot checks
     major = browser.version.split(".")[0]
     return (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
 
 
 async def visit(browser, target):
-    """Open one site in a fresh context; return what happened as a dict."""
     url = target if "://" in target else f"https://{target}"
     result = {"host": target, "status": None, "error": None, "title": "", "marks": [], "requests": {}}
     hosts, pending = result["requests"], {}
@@ -54,11 +50,11 @@ async def visit(browser, target):
             return
         s = stats(request)
         s["ok"] += 1
-        with contextlib.suppress(Exception):  # the page may be gone already
+        with contextlib.suppress(Exception):  # page may already be closed
             s["bytes"] += (await request.sizes())["responseBodySize"]
 
     def failed(request):
-        # a page cancels requests it no longer needs (video preloads, beacons): that's not a failure
+        # ERR_ABORTED is the page cancelling its own request (preloads, beacons)
         if not pending.pop(request, None) or request.failure == "net::ERR_ABORTED":
             return
         s = stats(request)
@@ -75,7 +71,7 @@ async def visit(browser, target):
     try:
         response = await page.goto(url, timeout=PAGE_TIMEOUT, wait_until="domcontentloaded")
         result["status"] = response.status if response else None
-        with contextlib.suppress(Exception):  # a page that never goes quiet is still a page
+        with contextlib.suppress(Exception):  # some pages never reach networkidle
             await page.wait_for_load_state("networkidle", timeout=SETTLE)
     except Exception as e:  # noqa: BLE001
         result["error"] = str(e).split("\n")[0][:160]
@@ -91,7 +87,7 @@ async def visit(browser, target):
         result["marks"].append("geo")  # claude.ai sends Russia to /app-unavailable-in-region
     if any(t in result["title"].lower() for t in probe.CHALLENGE_TITLES):
         result["marks"].append("challenge")
-    for request in pending:  # still waiting when we gave up: a stall
+    for request in pending:  # never finished
         stats(request)["errors"].append("stalled")
     await context.close()
     return result
@@ -122,7 +118,7 @@ async def run_async(playwright, todo, done, f, jobs, proxy, executable):
             async with slots:
                 try:
                     record = await visit(browser, target)
-                except Exception as e:  # noqa: BLE001 - one odd site must not stop the run
+                except Exception as e:  # noqa: BLE001
                     record = {"host": target, "status": None, "error": f"scanner: {e}"[:160],
                               "title": "", "marks": [], "requests": {}}
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -148,10 +144,10 @@ def broken(s):
 
 
 def compare(home, abroad):
-    """For one site seen from home and from abroad: (page verdict, hosts broken at home).
+    """Return (page verdict, hosts broken at home) for one site.
 
-    A host counts as broken when nothing from it came through at home while
-    abroad it answered. Hosts the page didn't use abroad prove nothing."""
+    A host is broken if none of its requests succeeded at home but some did abroad.
+    Hosts the page didn't request abroad are ignored."""
     if not abroad or abroad["error"] or not abroad["status"] or abroad["status"] >= 400 \
             or "challenge" in abroad["marks"]:
         return "unknown", []
@@ -173,10 +169,10 @@ def compare(home, abroad):
 
 
 def agree(results):
-    """Several home passes of one site, each a (page verdict, broken hosts) pair.
+    """Combine several home passes of one site.
 
-    A verdict stands only if every pass gave it, and a host counts as broken only
-    if it was broken in every pass: one slow evening at home proves nothing."""
+    The verdict is "unstable" unless all passes agree. A host is broken only if it
+    was broken in every pass."""
     pages = {page for page, _ in results}
     hosts = set.intersection(*(set(h) for _, h in results))
     return (pages.pop() if len(pages) == 1 else "unstable"), sorted(hosts)

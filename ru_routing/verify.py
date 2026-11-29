@@ -1,4 +1,4 @@
-"""Checks on built lists: expectations from checks.txt and diffs between builds."""
+"""checks.txt and diffs between builds."""
 
 import ipaddress
 import re
@@ -8,7 +8,6 @@ from .rules import suffixes
 
 
 class Lists:
-    """Text lists of one variant, loaded for lookups."""
 
     def __init__(self, variant):
         self.domains, self.full, self.keywords, self.regexps, self.networks = {}, {}, {}, {}, {}
@@ -45,7 +44,7 @@ class Lists:
 
 
 def load_checks(path):
-    """Lines of `target  category !category ...`."""
+    """Lines of "target category !category ...", as (line number, target, wants)."""
     checks = []
     for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = line.split("#", 1)[0].split()
@@ -55,9 +54,10 @@ def load_checks(path):
 
 
 def check(variant, checks, known=None):
-    """Failed expectations for one built variant. `known` is every category in
-    data/: a name outside it is a typo, a known name missing from the build is a
-    category the variant leaves out."""
+    """Return failed checks for one variant.
+
+    A name not in `known` (the categories in data/) is reported as a typo. A
+    known name missing from the build is skipped by the variant, so ignored."""
     lists = Lists(variant)
     failures = []
     for n, target, wants in checks:
@@ -75,7 +75,7 @@ def check(variant, checks, known=None):
 
 
 def diff(old, new, sample=5):
-    """Yield one line per changed list: counts and a few examples."""
+    """One line per changed list, with counts and a few examples."""
     old, new = Path(old), Path(new)
     files = {p.relative_to(old) for p in old.rglob("text/**/*.txt")} | {p.relative_to(new) for p in new.rglob("text/**/*.txt")}
     for rel in sorted(files):

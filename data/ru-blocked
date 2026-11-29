@@ -1,6 +1,5 @@
-# Blocked by Roskomnadzor. The curated lists come first; the full registry
-# with all its mirrors is a bulk list, so smaller variants keep only its
-# popular part.
+# Blocked by Roskomnadzor. Curated lists, plus the full registry as a bulk list
+# (smaller variants keep only its popular part).
 
 include:runetfreedom/ru-blocked
 include:refilter/domains

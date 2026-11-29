@@ -1,15 +1,13 @@
-"""Targets for a sweep: practically every site people open, in one queue.
+"""Build the target list for a sweep.
 
     python -m tools.sweep_targets dist/full > world.txt
     python -m ru_routing sweep add world.txt --source world
 
-Sources, in order: the service checks, sites from the Chrome UX Report for
-Russia, the rest of the CrUX lists in the cache, then the Tranco, Cisco
-Umbrella and Majestic top million lists. Umbrella counts DNS lookups, so it
-brings the API and CDN hosts that apps use and no web ranking has.
+Priority order: probes.txt, CrUX for Russia, other CrUX countries, then the
+Tranco, Cisco Umbrella and Majestic top 1M. Umbrella is DNS-based, so it has
+the API and CDN hosts that web rankings miss.
 
-Left out: Russian zones, .ua (tunnelled as a whole), and whatever the variant
-already sends through a tunnel.
+Skips .ru/.su/.рф, .ua (tunneled as a whole) and anything in ru-unreachable.
 """
 
 import io
@@ -26,7 +24,7 @@ LISTS = [
     ("majestic", "https://downloads.majestic.com/majestic_million.csv", 2),
 ]
 SKIP_ZONES = ("ru", "su", "xn--p1ai", "ua")
-TIER = 10_000_000  # priorities of one source stay within their own band
+TIER = 10_000_000  # priority band per source
 
 
 def top_list(name, url, column, cache=Path(".cache/world")):
