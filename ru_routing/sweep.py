@@ -9,6 +9,7 @@ tools/hostings.py already read.
 """
 
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -31,6 +32,7 @@ create table if not exists targets (
     unsure integer not null default 0
 );
 create index if not exists targets_due on targets (passes, priority);
+create index if not exists targets_unsure on targets (passes, priority) where unsure;
 create table if not exists checks (host text not null, at real not null, record text not null);
 create index if not exists checks_host on checks (host);
 create index if not exists checks_at on checks (at);
@@ -61,21 +63,26 @@ def due(db, side, limit, now):
 
     Abroad one pass is enough. At home a second pass comes once the first is
     GAP old, and a third only for sites whose two passes disagreed."""
+    first = "select host, priority from targets where passes = 0 order by priority limit :n"
     if side == "abroad":
-        query, args = "select host from targets where passes = 0 order by priority limit ?", (limit,)
-    else:
-        query = """select host from targets
-                   where passes = 0 or (passes = 1 and last < ?) or (passes = 2 and unsure and last < ?)
-                   order by priority limit ?"""
-        args = (now - GAP, now - GAP, limit)
-    return [row[0] for row in db.execute(query, args)]
+        return [host for host, _ in db.execute(first, {"n": limit})]
+    # one indexed walk per kind of pass: with an OR the planner sorts all 4 million rows
+    query = f"""select host from (
+                    select * from ({first})
+                    union all select * from (select host, priority from targets
+                        where passes = 1 and last < :due order by priority limit :n)
+                    union all select * from (select host, priority from targets
+                        where passes = 2 and unsure and last < :due order by priority limit :n))
+                order by priority limit :n"""
+    return [row[0] for row in db.execute(query, {"n": limit, "due": now - GAP})]
 
 
 def outcome(record):
     """What a pass saw, coarsely: two passes that differ here need a third."""
     if record["status"] is None or record.get("error"):
         return f"failed at {record.get('stage')}"
-    return "answered"
+    marks = ",".join(sorted(record.get("marks", [])))
+    return f"{record['status'] // 100}xx {marks}"
 
 
 def record_check(db, host, record, now):
@@ -90,10 +97,11 @@ def record_check(db, host, record, now):
                (now, unsure, host))
 
 
-def jobs_now(day, night, hours):
+def jobs_now(day, night, hours, hour=None):
     start, end = hours
-    hour = time.localtime().tm_hour
-    return night if start <= hour < end else day
+    hour = time.localtime().tm_hour if hour is None else hour
+    at_night = start <= hour < end if start <= end else hour >= start or hour < end
+    return night if at_night else day
 
 
 def network_up(route, resolver):
@@ -102,13 +110,16 @@ def network_up(route, resolver):
 
 
 def status(db, side, path, state):
-    total, done, twice, unsure = db.execute(
-        "select count(*), sum(passes > 0), sum(passes > 1), sum(unsure) from targets").fetchone()
-    hour_ago = time.time() - 3600
-    last_hour, = db.execute("select count(*) from checks where at > ?", (hour_ago,)).fetchone()
-    data = {"side": side, "targets": total, "checked": done or 0, "twice": twice or 0, "unsure": unsure or 0,
-            "last_hour": last_hour, "updated": int(time.time()), **state}
-    Path(path).write_text(json.dumps(data), encoding="utf-8")
+    by_passes = dict(db.execute("select passes, count(*) from targets group by passes"))
+    unsure, = db.execute("select count(*) from targets where unsure").fetchone()
+    last_hour, = db.execute("select count(*) from checks where at > ?", (time.time() - 3600,)).fetchone()
+    data = {"side": side, "targets": sum(by_passes.values()),
+            "checked": sum(n for p, n in by_passes.items() if p > 0),
+            "twice": sum(n for p, n in by_passes.items() if p > 1),
+            "unsure": unsure, "last_hour": last_hour, "updated": int(time.time()), **state}
+    tmp = Path(f"{path}.tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)  # the wall reads it every few seconds
 
 
 def run(path, side, day_jobs, night_jobs, night_hours, route=None, resolver=None, pause_file=None,

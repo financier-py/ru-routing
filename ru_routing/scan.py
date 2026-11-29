@@ -6,7 +6,6 @@ fails at home but loads abroad is blocked, throttled or geoblocked.
 """
 
 import json
-import ssl
 import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -25,7 +24,7 @@ def exit_countries(route=None, resolver=None):
         sock = None
         try:
             sock, _ = probe.connect(host, 443, route, resolver)
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            sock = probe.TLS.wrap_socket(sock, server_hostname=host)
             sock.sendall(f"GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
             data = b""
             while chunk := sock.recv(4096):
@@ -203,10 +202,3 @@ def resource_verdicts(home, abroad):
             else:
                 unchecked.add(r["host"])
     return out, unchecked
-
-
-def verdicts(home_path, *abroad_paths):
-    home, abroad = load(home_path), load(*abroad_paths)
-    pages = {host: verdict(record, abroad.get(host)) for host, record in home.items()}
-    resources, unchecked = resource_verdicts(home, abroad)
-    return pages, resources, unchecked

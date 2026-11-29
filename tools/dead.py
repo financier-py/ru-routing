@@ -6,8 +6,8 @@ resolvers abroad all answer NXDOMAIN for it, in two checks a week apart:
 a mirror often comes back on the same name, and one bad night proves nothing.
 A timeout is not an answer.
 
-    python tools/dead.py check names.txt -o dead-1.jsonl      # from abroad
-    python tools/dead.py pick dead-1.jsonl dead-2.jsonl > data/dead
+    python -m tools.dead check names.txt -o dead-1.jsonl      # from abroad
+    python -m tools.dead pick dead-1.jsonl dead-2.jsonl > data/dead
 """
 
 import argparse
@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ru_routing.probe import dns_query
+
 RESOLVERS = ["1.1.1.1", "8.8.8.8", "9.9.9.9"]
 RCODES = {0: "ok", 2: "servfail", 3: "nxdomain", 5: "refused"}
 MIN_DAYS = 7
@@ -28,8 +30,7 @@ MIN_DAYS = 7
 def ask(server, name, timeout=3):
     """The response code a resolver gives for an A query, or "timeout"."""
     qid = random.randrange(1 << 16)
-    query = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"".join(
-        bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\1\0\1"
+    query = dns_query(name, qid)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(timeout)
         for _ in range(2):

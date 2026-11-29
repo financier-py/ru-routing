@@ -10,6 +10,7 @@ import re
 import socket
 import ssl
 import struct
+import threading
 import time
 import urllib.parse
 
@@ -21,6 +22,9 @@ CONNECT_TIMEOUT = 8
 READ_TIMEOUT = 10    # silence this long in the middle of a page is a stall
 MAX_REDIRECTS = 5
 RESOURCES = 3       # other hosts a page loads from, checked along with it
+CACHE = 100_000     # names a resolver remembers; a sweep goes through millions
+
+TLS = ssl.create_default_context()  # loading the system CAs for every request costs more than the request
 
 MARKERS = {
     "geo": ["not available in your country", "not available in your region", "unavailable in your country",
@@ -46,8 +50,9 @@ DOH = [("1.1.1.1", "cloudflare-dns.com"), ("8.8.8.8", "dns.google")]
 FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # where VPN apps' own DNS points everything
 
 
-def _query(host):
-    return struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"".join(
+def dns_query(host, qid=0x1234):
+    """An A query for one name, as it goes on the wire."""
+    return struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"".join(
         bytes([len(p)]) + p.encode() for p in host.split(".")) + b"\0\0\1\0\1"
 
 
@@ -65,7 +70,7 @@ def _first_a(reply, query_len):
 
 
 def _ask(server, host, route, tcp):
-    query = _query(host)
+    query = dns_query(host)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as s:
         if route:
             route.bind(s)
@@ -76,7 +81,10 @@ def _ask(server, host, route, tcp):
             size = struct.unpack(">H", s.recv(2))[0]
             reply = b""
             while len(reply) < size:
-                reply += s.recv(size - len(reply))
+                chunk = s.recv(size - len(reply))
+                if not chunk:
+                    raise ConnectionError("DNS server closed the connection")
+                reply += chunk
         else:
             s.sendto(query, (server, 53))
             reply = s.recv(4096)
@@ -84,18 +92,18 @@ def _ask(server, host, route, tcp):
 
 
 def _ask_https(ip, name, host, route):
-    query = _query(host)
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if route:
-        route.bind(sock)
-    sock.settimeout(5)
-    sock.connect((ip, 443))
-    conn = http.client.HTTPConnection(name)
-    conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=name)
-    encoded = base64.urlsafe_b64encode(query).decode().rstrip("=")
-    conn.request("GET", f"/dns-query?dns={encoded}", headers={"Accept": "application/dns-message"})
-    reply = conn.getresponse().read()
-    conn.close()
+    query = dns_query(host)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if route:
+            route.bind(sock)
+        sock.settimeout(5)
+        sock.connect((ip, 443))
+        conn = http.client.HTTPConnection(name)
+        conn.sock = TLS.wrap_socket(sock, server_hostname=name)
+        encoded = base64.urlsafe_b64encode(query).decode().rstrip("=")
+        conn.request("GET", f"/dns-query?dns={encoded}", headers={"Accept": "application/dns-message"})
+        reply = conn.getresponse().read()
+        conn.close()
     return _first_a(reply, len(query))
 
 
@@ -116,6 +124,7 @@ def resolve_via(server, route=None):
     ways.append(_ask_system)
     working = []
     cache = {}
+    lock = threading.Lock()
 
     def resolve(host):
         if host in cache:
@@ -125,11 +134,15 @@ def resolve_via(server, route=None):
                 address = way(host)
             except (OSError, http.client.HTTPException, struct.error, IndexError):
                 continue
-            if not working:
-                working.append(way)
+            with lock:
+                if not working:
+                    working.append(way)
+                if len(cache) >= CACHE:
+                    cache.clear()
+                if address is not None:
+                    cache[host] = address
             if address is None:
                 raise socket.gaierror(f"no A record for {host}")
-            cache[host] = address
             return address
         raise socket.gaierror(f"no DNS server answered for {host}")
     return resolve
@@ -150,11 +163,11 @@ def connect(host, port, route=None, resolver=None):
 
 
 def _get(host, path, route, resolver, result, limit=LIMIT):
-    stage, body = "dns", bytearray()
+    stage, body, sock = "dns", bytearray(), None
     try:
         sock, result["ip"] = connect(host, 443, route, resolver)
         stage = "tls"
-        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        sock = TLS.wrap_socket(sock, server_hostname=host)
         stage = "http"
         sock.settimeout(READ_TIMEOUT)
         conn = http.client.HTTPConnection(host)
@@ -169,13 +182,15 @@ def _get(host, path, route, resolver, result, limit=LIMIT):
             if not chunk:
                 break
             body += chunk
-        conn.close()
         return response.status, response.getheader("Location"), bytes(body)
     except (OSError, ValueError, http.client.HTTPException) as e:
         result["stage"] = stage
         result["error"] = type(e).__name__ if str(e) == "" else f"{type(e).__name__}: {e}"[:120]
         result["bytes"] = len(body)
         return None, None, None
+    finally:
+        if sock:
+            sock.close()
 
 
 def _ascii(host):

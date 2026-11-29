@@ -55,6 +55,22 @@ class SweepTest(unittest.TestCase):
             second = Path(tmp, "out", "pass-2.jsonl").read_text().splitlines()
             self.assertEqual([json.loads(line)["host"] for line in second], ["a.com"])
 
+    def test_a_redirect_to_a_refusal_needs_a_third_pass(self):
+        self.check("c.com", OK, 1000)
+        self.check("c.com", {**OK, "status": 403}, 1000 + sweep.GAP)
+        self.assertIn("c.com", sweep.due(self.db, "home", 10, 1000 + 3 * sweep.GAP))
+
+
+class NightTest(unittest.TestCase):
+    def test_hours(self):
+        self.assertEqual(sweep.jobs_now(10, 30, (1, 8), hour=3), 30)
+        self.assertEqual(sweep.jobs_now(10, 30, (1, 8), hour=8), 10)
+
+    def test_night_across_midnight(self):
+        self.assertEqual(sweep.jobs_now(10, 30, (23, 7), hour=23), 30)
+        self.assertEqual(sweep.jobs_now(10, 30, (23, 7), hour=2), 30)
+        self.assertEqual(sweep.jobs_now(10, 30, (23, 7), hour=12), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
